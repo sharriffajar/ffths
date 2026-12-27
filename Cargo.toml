@@ -4,6 +4,7 @@ members = [
     "crates/ffths-core",
     "crates/ffths",
     "crates/ffths-diff-test",
+    "crates/ffths-web",
 ]
 
 [workspace.package]
@@ -18,3 +19,9 @@ categories = ["multimedia", "command-line-utilities"]
 
 [workspace.dependencies]
 ffths-core = { path = "crates/ffths-core", version = "0.1.0" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
