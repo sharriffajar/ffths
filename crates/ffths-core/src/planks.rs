@@ -437,11 +437,41 @@ pub const ALL_PLANKS: [Plank; PLANK_COUNT] = [
 
 /// Look up a plank by its `id`, `repo_dir`, `soname`, or `map_node`.
 pub fn find_plank(query: &str) -> Option<&'static Plank> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim();
     ALL_PLANKS.iter().find(|p| {
-        p.id.eq_ignore_ascii_case(&q)
-            || p.repo_dir.eq_ignore_ascii_case(&q)
-            || p.soname.eq_ignore_ascii_case(&q)
-            || p.map_node.eq_ignore_ascii_case(&q)
+        p.id.eq_ignore_ascii_case(q)
+            || p.repo_dir.eq_ignore_ascii_case(q)
+            || p.soname.eq_ignore_ascii_case(q)
+            || p.map_node.eq_ignore_ascii_case(q)
     })
+}
+
+/// Zero-allocation ASCII case-insensitive substring check.
+#[inline]
+pub(crate) fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Zero-allocation ASCII case-insensitive prefix check.
+#[inline]
+pub(crate) fn starts_with_ascii_ci(haystack: &str, prefix: &str) -> bool {
+    let h = haystack.as_bytes();
+    let p = prefix.as_bytes();
+    h.len() >= p.len() && h[..p.len()].eq_ignore_ascii_case(p)
+}
+
+/// Zero-allocation ASCII case-insensitive suffix check.
+#[inline]
+pub(crate) fn ends_with_ascii_ci(haystack: &str, suffix: &str) -> bool {
+    let h = haystack.as_bytes();
+    let s = suffix.as_bytes();
+    h.len() >= s.len() && h[h.len() - s.len()..].eq_ignore_ascii_case(s)
 }

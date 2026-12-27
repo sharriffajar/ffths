@@ -7,7 +7,9 @@ Instead of rewriting FFmpeg in a single flag day, FF-Theseus honors 25 years of 
 - **Zero external dependencies:** `std` only across `ffths-core`, `ffths`, `ffths-diff-test`, and `ffths-web`.
 - **Memory safe:** `#![forbid(unsafe_code)]` enforced in `ffths-core` and `ffths`.
 - **Full 31-plank registry:** Tracks all 31 shipped NVM Rust planks against the 80-component FFmpeg architecture map.
-- **Interactive WASM Hull Visualizer:** Obsidian UI at `web/index.html` powered by `web/ffths_web.wasm`.
+- **Quote-aware & hardened audit parser:** Zero-allocation ASCII matching prevents substring false positives (`pass`/`class` vs `ass`, `insert`/`assert` vs `srt`, `resampler=swr` vs `soxr`).
+- **Live `LD_PRELOAD` verified:** Tested via `ffths exec` against real `/usr/bin/ffmpeg` with built Rust `.so` planks (`rnnoisers` / `libbs2b.so.0`, `lamers` / `libmp3lame.so.0`).
+- **Interactive WASM Hull Visualizer:** Obsidian UI at `web/index.html` powered by `web/ffths_web.wasm`, with status legend (green = Rust, blue = C, orange glow = matched FFmpeg command).
 
 ## CLI Usage
 

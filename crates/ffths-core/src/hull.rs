@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::planks::{Plank, ReplacementKind, ALL_PLANKS, PLANK_COUNT};
+use crate::planks::{contains_ascii_ci, Plank, ReplacementKind, ALL_PLANKS, PLANK_COUNT};
 
 /// Reference denominator from the 80-component FFmpeg architecture map.
 pub const TOTAL_FFMPEG_MAP_COMPONENTS: usize = 80;
@@ -121,14 +121,14 @@ pub fn parse_ld_preload(raw: &str) -> PreloadReport {
     let mut missing = Vec::new();
     let mut duplicates_removed = 0usize;
     let mut matched_planks = Vec::new();
-    let mut matched_ids = BTreeSet::new();
+    let mut matched_mask = 0u64;
 
     for part in raw.split([':', ' ']) {
         let trimmed = part.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if !seen.insert(trimmed.to_string()) {
+        if !seen.insert(trimmed) {
             duplicates_removed += 1;
             continue;
         }
@@ -139,13 +139,12 @@ pub fn parse_ld_preload(raw: &str) -> PreloadReport {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(trimmed);
-        for plank in &ALL_PLANKS {
-            if plank.has_soname()
-                && (fname == plank.soname
-                    || fname == plank.capi_so_stem()
-                    || fname.starts_with(&format!("lib{}.so", plank.id)))
-                && matched_ids.insert(plank.id)
-            {
+        for (idx, plank) in ALL_PLANKS.iter().enumerate() {
+            if !plank.has_soname() || (matched_mask & (1u64 << idx)) != 0 {
+                continue;
+            }
+            if matches_plank_so_filename(fname, plank) {
+                matched_mask |= 1u64 << idx;
                 matched_planks.push(plank.id);
             }
         }
@@ -160,17 +159,50 @@ pub fn parse_ld_preload(raw: &str) -> PreloadReport {
     }
 }
 
+fn matches_plank_so_filename(fname: &str, plank: &Plank) -> bool {
+    if fname == plank.soname {
+        return true;
+    }
+    if let Some(stem) = plank.capi_pkg.strip_suffix("-capi") {
+        // Check `lib<stem>_capi.so` without allocating.
+        if let Some(rest) = fname.strip_prefix("lib") {
+            if let Some(mid) = rest.strip_suffix("_capi.so") {
+                if eq_ignore_dash_underscore(mid, stem) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(rest) = fname.strip_prefix("lib") {
+        if let Some(after_id) = rest.strip_prefix(plank.id) {
+            if after_id.starts_with(".so") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn eq_ignore_dash_underscore(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes().zip(b.bytes()).all(|(x, y)| {
+        let nx = if x == b'-' { b'_' } else { x };
+        let ny = if y == b'-' { b'_' } else { y };
+        nx == ny
+    })
+}
+
 /// Detect eliminated heavy C/C++/TLS/OpenMP/font runtime families across the
 /// supplied planks.
 pub fn detect_eliminated_runtimes(planks: &[&Plank]) -> Vec<&'static str> {
     let mut found = Vec::new();
     for runtime in TRACKED_RUNTIMES {
-        let rt_low = runtime.to_ascii_lowercase();
         let hit = planks.iter().any(|p| {
-            p.c_deps_eliminated.iter().any(|d| {
-                let d_low = d.to_ascii_lowercase();
-                d_low == rt_low || d_low.contains(&rt_low) || rt_low.contains(&d_low)
-            })
+            p.c_deps_eliminated
+                .iter()
+                .any(|d| contains_ascii_ci(d, runtime) || contains_ascii_ci(runtime, d))
         });
         if hit {
             found.push(*runtime);

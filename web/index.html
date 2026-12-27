@@ -47,7 +47,17 @@
     padding: 5px 10px; font-family: inherit; font-size: 0.75rem; cursor: pointer;
   }
   button:hover { border-color: var(--accent); }
-  .planks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-top: 18px; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+    margin-top: 18px; padding: 8px 12px; border: 1px solid var(--border);
+    border-radius: 8px; background: var(--panel); font-size: 0.74rem; color: var(--muted);
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .swatch.rust { background: rgba(16,185,129,0.35); border: 1px solid rgba(16,185,129,0.8); }
+  .swatch.c { background: rgba(59,130,246,0.35); border: 1px solid rgba(59,130,246,0.8); }
+  .swatch.hit { background: rgba(249,115,22,0.25); border: 1px solid var(--accent); box-shadow: 0 0 8px rgba(249,115,22,0.55); }
+  .planks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
   .plank {
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
     cursor: pointer; transition: border-color 0.15s, transform 0.12s; user-select: none;
@@ -103,6 +113,11 @@
     </div>
   </section>
 
+  <div class="legend" aria-label="Plank status legend">
+    <span class="legend-item"><span class="swatch rust"></span>Green = Rust plank</span>
+    <span class="legend-item"><span class="swatch c"></span>Blue = C library</span>
+    <span class="legend-item"><span class="swatch hit"></span>Orange glow = Matched FFmpeg command</span>
+  </div>
   <section id="planksGrid" class="planks"></section>
 </div>
 
@@ -174,13 +189,30 @@ function computeAuditMask(cmd) {
   }
   const low = cmd.toLowerCase();
   let m = 0;
-  const check = (idx, kw) => { if (low.includes(kw)) m |= (1 << idx); };
-  check(0, "ass"); check(1, "libvmaf"); check(2, "soxr"); check(3, "zscale");
-  check(4, "vidstab"); check(5, "rubberband"); check(6, "chromaprint"); check(7, "sofalizer");
-  check(8, "bs2b"); check(9, "mp3lame"); check(11, "teletext"); check(12, "srt://");
-  check(13, "rist://"); check(14, "yadif"); check(15, "hqdn3d"); check(16, "minterpolate");
-  check(17, "prores"); check(18, "prores"); check(19, "libplacebo"); check(21, "mxf");
-  check(22, "ac3"); check(23, "aac"); check(27, "bluray");
+  const checkRe = (idx, re) => { if (re.test(low)) m |= (1 << idx); };
+  checkRe(0, /(?:^|[\s,=;])(?:ass|subtitles)(?:=|$|[\s,;])|\.ass\b/);
+  checkRe(1, /\blibvmaf\b/);
+  checkRe(2, /\bresampler=soxr\b/);
+  checkRe(3, /\bzscale\b/);
+  checkRe(4, /\bvidstab(?:detect|transform)\b/);
+  checkRe(5, /\brubberband\b/);
+  checkRe(6, /\bchromaprint\b/);
+  checkRe(7, /\bsofalizer\b/);
+  checkRe(8, /\bbs2b\b/);
+  checkRe(9, /\blibmp3lame\b/);
+  checkRe(11, /\bdvb_teletext\b/);
+  checkRe(12, /\bsrt:\/\//);
+  checkRe(13, /\brist:\/\//);
+  checkRe(14, /\b(?:yadif|bwdif|estdif)\b/);
+  checkRe(15, /\b(?:hqdn3d|nlmeans|bm3d)\b/);
+  checkRe(16, /\bminterpolate\b/);
+  checkRe(17, /\b(?:prores|prores_ks|ffv1)\b/);
+  checkRe(18, /\b(?:prores|prores_ks|ffv1|dnxhd)\b/);
+  checkRe(19, /\blibplacebo\b/);
+  checkRe(21, /(?:-f\s+mxf\b|\.mxf\b)/);
+  checkRe(22, /-c:a(?::\d+)?\s+ac3\b/);
+  checkRe(23, /-c:a(?::\d+)?\s+aac\b/);
+  checkRe(27, /\bbluray:/);
   return m >>> 0;
 }
 

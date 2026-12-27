@@ -186,6 +186,199 @@ fn assert_audit_interceptions() {
     );
 }
 
+fn assert_false_positive_traps() {
+    let clean_cases: &[&[&str]] = &[
+        &[
+            "-i",
+            "class_lecture_pass.mp4",
+            "-vf",
+            "format=yuv420p",
+            "out.mp4",
+        ],
+        &[
+            "-i",
+            "insert_assert_notes.mp4",
+            "-vf",
+            "scale=1280:720",
+            "out.mp4",
+        ],
+        &[
+            "-i",
+            "my_bluray_guide.mp4",
+            "-i",
+            "mxf_tutorial.mp4",
+            "soxr_notes.wav",
+        ],
+        &[
+            "-i",
+            "in.wav",
+            "-af",
+            "aresample=resampler=swr:out_sample_rate=48000",
+            "out.wav",
+        ],
+        &[
+            "-i",
+            "in.mp4",
+            "-vf",
+            "drawtext=text='ass,vidstab;zscale,libplacebo'",
+            "out.mp4",
+        ],
+    ];
+
+    for (idx, raw_args) in clean_cases.iter().enumerate() {
+        let args: Vec<String> = raw_args.iter().map(|s| s.to_string()).collect();
+        let report = audit_ffmpeg_args(&args);
+        assert!(
+            report.unique_planks.is_empty(),
+            "false positive in trap case {idx}: {:?} matched {:?}",
+            raw_args,
+            report
+                .unique_planks
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let quoted: Vec<String> = [
+        "-i",
+        "in.mp4",
+        "-filter_complex",
+        "[0:v]drawtext=text='hello,world;test',ass='my,subs.ass'[v];[0:a]rubberband=tempo=1.2,aresample=resampler=soxr:precision=28[a]",
+        "-c:a:0",
+        "libmp3lame",
+        "-map",
+        "[v]",
+        "-map",
+        "[a]",
+        "out.mp4",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let qr = audit_ffmpeg_args(&quoted);
+    for exp in ["subrs", "rubberbandrs", "soxrrs", "lamers", "filterdagrs"] {
+        assert!(
+            qr.has_plank(exp),
+            "quoted complex graph missed expected plank '{exp}'"
+        );
+    }
+
+    let multi: Vec<String> = [
+        "-i",
+        "in.mp4",
+        "-vf",
+        "yadif=1",
+        "-vf",
+        "zscale=w=640:h=360",
+        "-af",
+        "bs2b=profile=cmoy",
+        "-af",
+        "sofalizer=sofa=test.sofa",
+        "out.mp4",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let mr = audit_ffmpeg_args(&multi);
+    for exp in ["deintrs", "zimgrs", "rnnoisers", "mysofars"] {
+        assert!(mr.has_plank(exp), "multi -vf/-af missed '{exp}'");
+    }
+
+    println!(
+        "[PASS] false-positive & quoted-graph hardening: 5 traps clean, quoted/multi-flag passed"
+    );
+}
+
+fn assert_live_ffths_exec() {
+    let bin = Path::new("/root/ffths/target/release/ffths");
+    if !bin.is_file() {
+        println!("[SKIP] live exec test (release binary not built yet)");
+        return;
+    }
+
+    let status1 = ProcessCommand::new(bin)
+        .args([
+            "exec",
+            "--only",
+            "rnnoisers",
+            "--",
+            "-y",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-af",
+            "bs2b=profile=cmoy",
+            "-f",
+            "null",
+            "-",
+        ])
+        .status()
+        .expect("spawn ffths exec bs2b");
+    assert!(status1.success(), "live ffths exec bs2b failed: {status1}");
+
+    let status2 = ProcessCommand::new(bin)
+        .args([
+            "exec",
+            "--only",
+            "lamers",
+            "--",
+            "-y",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-f",
+            "mp3",
+            "/dev/null",
+        ])
+        .status()
+        .expect("spawn ffths exec lamers");
+    assert!(
+        status2.success(),
+        "live ffths exec lamers failed: {status2}"
+    );
+
+    let status3 = ProcessCommand::new(bin)
+        .args([
+            "exec",
+            "--only",
+            "rnnoisers",
+            "--",
+            "-y",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            "/nonexistent_ffths_input_check.wav",
+            "-f",
+            "null",
+            "-",
+        ])
+        .status()
+        .expect("spawn ffths exec exit forwarding");
+    assert!(
+        !status3.success(),
+        "expected non-zero exit code to be forwarded"
+    );
+
+    println!(
+        "[PASS] live ffths exec: bs2b=0, lamers=0, error-forwarding={}",
+        status3.code().unwrap_or(-1)
+    );
+}
+
 fn assert_exports_and_exec_dry_run() {
     let report = scan_hull(Path::new("/root"), Path::new("/root/ffths/dist"));
     let json = export_json(&report);
@@ -239,7 +432,9 @@ fn assert_exports_and_exec_dry_run() {
 
 fn run_fuzz_sweep(cases: usize) {
     let mut rng = XorShift64(0xFF74_E5E0_5000_2026);
-    let tokens = [
+    let long_path = format!("/{}/subrs.ass", "a".repeat(512));
+    let long_preload = format!("{}:{}:{}", long_path, "/nonexistent/libass.so.9", long_path);
+    let tokens: Vec<&str> = vec![
         "status",
         "hull",
         "preload",
@@ -264,13 +459,14 @@ fn run_fuzz_sweep(cases: usize) {
         "-lavfi",
         "-filter_complex",
         "-c:a",
+        "-c:a:0",
         "-c:v",
         "-c:s",
         "-f",
         "-i",
         "-hwaccel",
-        "ass=foo.ass,zscale=w=1280:h=720,vidstabtransform,libplacebo",
-        "rubberband=tempo=1.5;aresample=resampler=soxr,sofalizer=sofa=a.sofa",
+        "ass='my,subs;test.ass',zscale=w=1280:h=720,vidstabtransform,libplacebo",
+        "drawtext=text=\"quoted 'nested' , ; \\\"ass\\\"\",rubberband=tempo=1.5;aresample=resampler=soxr",
         "srt://1.2.3.4:9000",
         "rist://@0.0.0.0:5000",
         "bluray:/dev/sr0",
@@ -279,16 +475,21 @@ fn run_fuzz_sweep(cases: usize) {
         "prores_ks",
         "mxf",
         "chromaprint",
+        "class_pass_assert_insert.mp4",
         "a,b,c,,,",
         "",
         "[]]=;;,,",
         "\u{0000}\n\t\"\\",
+        "日本語/字幕.ass",
+        "🦀🎬🔥",
         "unknown-sub",
         "subrs,zimgrs,opticalrs",
+        long_path.as_str(),
+        long_preload.as_str(),
     ];
 
     for _ in 0..cases {
-        let len = rng.range(10);
+        let len = rng.range(12);
         let mut args = Vec::with_capacity(len);
         for _ in 0..len {
             let t = tokens[rng.range(tokens.len())];
@@ -307,7 +508,9 @@ fn main() {
     assert_planks_metadata();
     assert_ld_preload_parser();
     assert_audit_interceptions();
+    assert_false_positive_traps();
     assert_exports_and_exec_dry_run();
-    run_fuzz_sweep(5_000);
+    assert_live_ffths_exec();
+    run_fuzz_sweep(10_000);
     println!("[ALL PASS] ffths-diff-test complete");
 }
