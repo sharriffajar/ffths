@@ -1,0 +1,18 @@
+[package]
+name = "ffths"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "FF-Theseus CLI: incremental LD_PRELOAD orchestrator and Ship of Theseus auditor for FFmpeg"
+
+[[bin]]
+name = "ffths"
+path = "src/main.rs"
+
+[dependencies]
+ffths-core.workspace = true

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ffths-core",
+    "crates/ffths",
+    "crates/ffths-diff-test",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.78"
+repository = "https://github.com/sharriffajar/ffths"
+homepage = "https://nvm.web.id/ffths/"
+keywords = ["ffmpeg", "theseus", "rust", "ld-preload", "multimedia"]
+categories = ["multimedia", "command-line-utilities"]
+
+[workspace.dependencies]
+ffths-core = { path = "crates/ffths-core", version = "0.1.0" }
