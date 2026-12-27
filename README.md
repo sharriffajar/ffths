@@ -48,6 +48,26 @@ cp target/wasm32-unknown-unknown/release/ffths_web.wasm web/ffths_web.wasm
 cargo run --release -p ffths-diff-test
 ```
 
-## License
+## License, Trademarks & Patent Notice
 
-Dual-licensed under `MIT OR Apache-2.0`.
+### License
+
+Dual-licensed under **MIT OR Apache-2.0**.
+
+Both licenses are provided on an **"AS IS"** basis, without warranty of any kind. Apache-2.0 additionally includes an explicit patent license grant from contributors for their own original contributions.
+
+### Trademark Notice
+
+FF-Theseus (`ffths`) is an independent, clean-room open-source project and is **not** affiliated with, endorsed by, or sponsored by the FFmpeg project or any trademark holder referenced in compatibility descriptions.
+
+Names such as **FFmpeg**, **Dolby**, **AC-3**, **E-AC-3**, **DTS**, **TrueHD**, **Blu-ray**, **Apple ProRes**, **Avid DNxHD/DNxHR**, **AcoustID**, and other referenced formats, libraries, or standards are trademarks or registered trademarks of their respective owners and are used strictly for technical identification and interoperability.
+
+### Patent Disclaimer
+
+This repository distributes **source code only** for educational, research, and interoperability purposes. It does not grant any third-party patent licenses.
+
+Certain multimedia formats referenced across the broader ecosystem (including but not limited to H.264/AVC, H.265/HEVC, VVC/H.266, AAC, AC-3/E-AC-3, DTS, and TrueHD) may be covered by third-party patents in some jurisdictions. By contrast, formats such as MP3 (expired patents), AV1, Opus, Vorbis, FLAC, FFV1, UtVideo, SRT, and RIST are generally royalty-free or patent-expired. Users who compile, distribute binaries of, or deploy patent-encumbered codecs commercially are solely responsible for obtaining any required patent licenses in their jurisdiction.
+
+### Note on Clean-Room Code Provenance
+
+FF-Theseus and its companion pure-Rust planks are implemented independently in Rust (`#![forbid(unsafe_code)]` in core crates) for drop-in ABI interoperability. Where individual crates port or adapt permissive upstream specifications or reference tables, those origins are documented and attributed in each respective repository.
