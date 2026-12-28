@@ -15,7 +15,7 @@ use h264encrs_core::{
 use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, TrackType, VideoInfo};
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
-use vp9rs_core::{encode_intra_keyframe, Yuv420Frame as Vp9Yuv420Frame};
+use vp9rs_core::{encode_inter_frame, encode_intra_keyframe, Yuv420Frame as Vp9Yuv420Frame};
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -441,7 +441,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         .map(|n| n.get())
         .unwrap_or(1)
         .clamp(1, 12);
+    const VP9_GOP: usize = 60;
     let mut batch_buf = vec![0u8; frame_bytes * cores.min(total_frames)];
+    let mut prev_buf = vec![0u8; frame_bytes];
+    let mut has_prev = false;
     let mut idx = 0usize;
     while idx < total_frames {
         let count = cores.min(total_frames - idx);
@@ -449,24 +452,51 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         reader
             .read_exact(&mut batch_buf[..bytes])
             .map_err(|e| format!("failed to read frame batch at {idx}: {e}"))?;
-        let mut results: Vec<Result<Vec<u8>, String>> = vec![Ok(Vec::new()); count];
+        let batch_slice = &batch_buf[..bytes];
+        let prev_slice = if has_prev {
+            Some(prev_buf.as_slice())
+        } else {
+            None
+        };
+        let mut results: Vec<Result<(bool, Vec<u8>), String>> =
+            (0..count).map(|_| Ok((false, Vec::new()))).collect();
         std::thread::scope(|s| {
-            for (slot, slice) in results
-                .iter_mut()
-                .zip(batch_buf[..bytes].chunks_exact(frame_bytes))
-            {
+            for (local_i, slot) in results.iter_mut().enumerate() {
+                let global_i = idx + local_i;
+                let cur_slice = &batch_slice[local_i * frame_bytes..(local_i + 1) * frame_bytes];
+                let ref_slice = if local_i > 0 {
+                    Some(&batch_slice[(local_i - 1) * frame_bytes..local_i * frame_bytes])
+                } else {
+                    prev_slice
+                };
                 s.spawn(move || {
-                    *slot = Vp9Yuv420Frame::from_packed(width, height, slice)
-                        .map_err(|e| format!("invalid YUV420P frame: {e}"))
-                        .and_then(|frame| {
-                            encode_intra_keyframe(&frame)
-                                .map_err(|e| format!("VP9 encode failed: {e}"))
-                        });
+                    let is_key = global_i % VP9_GOP == 0 || ref_slice.is_none();
+                    let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            *slot = Err(format!("invalid YUV420P frame: {e}"));
+                            return;
+                        }
+                    };
+                    *slot = if is_key {
+                        encode_intra_keyframe(&cur)
+                            .map(|d| (true, d))
+                            .map_err(|e| format!("VP9 encode failed: {e}"))
+                    } else {
+                        match Vp9Yuv420Frame::from_packed(width, height, ref_slice.unwrap()) {
+                            Ok(prev) => encode_inter_frame(&cur, &prev)
+                                .map(|d| (false, d))
+                                .map_err(|e| format!("VP9 inter encode failed: {e}")),
+                            Err(e) => Err(format!("invalid prev YUV420P frame: {e}")),
+                        }
+                    };
                 });
             }
         });
+        prev_buf.copy_from_slice(&batch_slice[(count - 1) * frame_bytes..count * frame_bytes]);
+        has_prev = true;
         for item in results {
-            let vp9_data = item?;
+            let (is_keyframe, vp9_data) = item?;
             let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
             let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
             let duration_ns = (next_pts_ns - pts_ns) as u64;
@@ -476,7 +506,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     timestamp_ns: pts_ns,
                     relative_timestamp: 0,
                     duration_ns: Some(duration_ns),
-                    is_keyframe: true,
+                    is_keyframe,
                     is_discardable: false,
                     is_invisible: false,
                     lacing: Lacing::None,
