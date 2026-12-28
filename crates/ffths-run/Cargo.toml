@@ -1,9 +1,9 @@
 [package]
 name = "ffths-run"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.78"
 publish = false
 
 [features]
@@ -11,9 +11,15 @@ default = []
 h264 = ["dep:h264encrs-core"]
 
 [dependencies]
-probers-core = { path = "/root/probers/crates/probers-core" }
-mkvrs-core = { path = "/root/mkvrs/crates/mkvrs-core" }
-rematrixrs-core = { path = "/root/rematrixrs/crates/rematrixrs-core" }
-eqfftrs-core = { path = "/root/eqfftrs/crates/eqfftrs-core" }
-vp9rs-core = { path = "/root/vp9rs/crates/vp9rs-core" }
-h264encrs-core = { path = "/root/h264encrs/crates/h264encrs-core", optional = true }
+probers-core = { path = "../../../probers/crates/probers-core" }
+mkvrs-core = { path = "../../../mkvrs/crates/mkvrs-core" }
+rematrixrs-core = { path = "../../../rematrixrs/crates/rematrixrs-core" }
+eqfftrs-core = { path = "../../../eqfftrs/crates/eqfftrs-core" }
+vp9rs-core = { path = "../../../vp9rs/crates/vp9rs-core" }
+h264encrs-core = { path = "../../../h264encrs/crates/h264encrs-core", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

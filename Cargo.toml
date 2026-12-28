@@ -5,8 +5,8 @@ members = [
     "crates/ffths",
     "crates/ffths-diff-test",
     "crates/ffths-web",
-    "crates/ffths-run",
 ]
+exclude = ["crates/ffths-run"]
 
 [workspace.package]
 version = "0.1.0"
