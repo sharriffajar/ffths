@@ -362,6 +362,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut fps: u32 = 30;
     let mut qindex: u8 = 0;
     let mut tx_select = false;
+    let mut intra_modes = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -406,6 +407,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             }
             "--tx-select" => {
                 tx_select = true;
+                i += 1;
+            }
+            "--intra-modes" => {
+                intra_modes = true;
                 i += 1;
             }
             other => {
@@ -502,6 +507,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             let is_key = li == 0;
                             let mut cfg = LossyConfig::new(qindex);
                             cfg.tx_select = tx_select;
+                            cfg.intra_modes = intra_modes;
                             let res = if is_key {
                                 encode_intra_keyframe_lossy_cfg(&cur, cfg)
                                     .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
