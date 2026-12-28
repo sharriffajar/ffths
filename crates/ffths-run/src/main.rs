@@ -256,6 +256,7 @@ fn yuv420p_frame_layout(width: u32, height: u32) -> Result<(usize, usize, usize)
     Ok((y_len, uv_len, frame_bytes))
 }
 
+#[cfg(test)]
 fn encode_webm_bytes(raw_yuv: &[u8], width: u32, height: u32, fps: u32) -> Result<Vec<u8>, String> {
     if fps == 0 {
         return Err("--fps must be greater than 0".to_owned());
@@ -292,11 +293,33 @@ fn encode_webm_bytes(raw_yuv: &[u8], width: u32, height: u32, fps: u32) -> Resul
         .add_track(track)
         .map_err(|e| format!("webm add_track failed: {e:?}"))?;
 
-    for (idx, frame_bytes_slice) in raw_yuv.chunks_exact(frame_bytes).enumerate() {
-        let frame = Vp9Yuv420Frame::from_packed(width, height, frame_bytes_slice)
-            .map_err(|e| format!("invalid YUV420P frame {idx}: {e}"))?;
-        let vp9_data = encode_intra_keyframe(&frame)
-            .map_err(|e| format!("VP9 encode failed on frame {idx}: {e}"))?;
+    let num_frames = raw_yuv.len() / frame_bytes;
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 12);
+    let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(num_frames);
+    for chunk in raw_yuv.chunks(frame_bytes * cores) {
+        let count = chunk.len() / frame_bytes;
+        let mut batch: Vec<Result<Vec<u8>, String>> = vec![Ok(Vec::new()); count];
+        std::thread::scope(|s| {
+            for (slot, frame_bytes_slice) in batch.iter_mut().zip(chunk.chunks_exact(frame_bytes)) {
+                s.spawn(move || {
+                    *slot = Vp9Yuv420Frame::from_packed(width, height, frame_bytes_slice)
+                        .map_err(|e| format!("invalid YUV420P frame: {e}"))
+                        .and_then(|frame| {
+                            encode_intra_keyframe(&frame)
+                                .map_err(|e| format!("VP9 encode failed: {e}"))
+                        });
+                });
+            }
+        });
+        for item in batch {
+            encoded.push(item?);
+        }
+    }
+
+    for (idx, vp9_data) in encoded.into_iter().enumerate() {
         let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
         let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
         let duration_ns = (next_pts_ns - pts_ns) as u64;
@@ -374,9 +397,99 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
 
     let width = width.ok_or("missing required --width argument")?;
     let height = height.ok_or("missing required --height argument")?;
-    let raw_yuv = fs::read(input_path)
-        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
-    let webm_bytes = encode_webm_bytes(&raw_yuv, width, height, fps)?;
+    if fps == 0 {
+        return Err("--fps must be greater than 0".to_owned());
+    }
+    let (_, _, frame_bytes) = yuv420p_frame_layout(width, height)?;
+    let file_len = fs::metadata(input_path)
+        .map_err(|e| format!("failed to stat '{}': {e}", input_path.display()))?
+        .len();
+    if file_len == 0 || file_len % (frame_bytes as u64) != 0 {
+        return Err(format!(
+            "input YUV420P size ({file_len} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)"
+        ));
+    }
+
+    let default_duration_ns = 1_000_000_000u64 / fps as u64;
+    let mut track = Track::new(1, TrackType::Video, "V_VP9");
+    track.default_duration = Some(default_duration_ns);
+    track.video = Some(VideoInfo {
+        pixel_width: width as u64,
+        pixel_height: height as u64,
+        display_width: Some(width as u64),
+        display_height: Some(height as u64),
+        alpha_mode: None,
+    });
+    let mut muxer = Muxer::new(MuxerConfig {
+        doc_type: DocType::WebM,
+        timecode_scale: 1_000_000,
+        muxing_app: "ffths-run".to_owned(),
+        writing_app: "ffths-run".to_owned(),
+        title: None,
+        write_cues: true,
+        max_cluster_duration_ms: 5_000,
+    });
+    muxer
+        .add_track(track)
+        .map_err(|e| format!("webm add_track failed: {e:?}"))?;
+
+    use std::io::Read;
+    let mut reader = fs::File::open(input_path)
+        .map_err(|e| format!("failed to open '{}': {e}", input_path.display()))?;
+    let total_frames = (file_len / (frame_bytes as u64)) as usize;
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 12);
+    let mut batch_buf = vec![0u8; frame_bytes * cores.min(total_frames)];
+    let mut idx = 0usize;
+    while idx < total_frames {
+        let count = cores.min(total_frames - idx);
+        let bytes = count * frame_bytes;
+        reader
+            .read_exact(&mut batch_buf[..bytes])
+            .map_err(|e| format!("failed to read frame batch at {idx}: {e}"))?;
+        let mut results: Vec<Result<Vec<u8>, String>> = vec![Ok(Vec::new()); count];
+        std::thread::scope(|s| {
+            for (slot, slice) in results
+                .iter_mut()
+                .zip(batch_buf[..bytes].chunks_exact(frame_bytes))
+            {
+                s.spawn(move || {
+                    *slot = Vp9Yuv420Frame::from_packed(width, height, slice)
+                        .map_err(|e| format!("invalid YUV420P frame: {e}"))
+                        .and_then(|frame| {
+                            encode_intra_keyframe(&frame)
+                                .map_err(|e| format!("VP9 encode failed: {e}"))
+                        });
+                });
+            }
+        });
+        for item in results {
+            let vp9_data = item?;
+            let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
+            let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
+            let duration_ns = (next_pts_ns - pts_ns) as u64;
+            muxer
+                .add_packet(Packet {
+                    track_number: 1,
+                    timestamp_ns: pts_ns,
+                    relative_timestamp: 0,
+                    duration_ns: Some(duration_ns),
+                    is_keyframe: true,
+                    is_discardable: false,
+                    is_invisible: false,
+                    lacing: Lacing::None,
+                    data: vp9_data,
+                })
+                .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
+            idx += 1;
+        }
+    }
+
+    let webm_bytes = muxer
+        .finish()
+        .map_err(|e| format!("webm mux finish failed: {e:?}"))?;
     fs::write(output_path, &webm_bytes)
         .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
     Ok(())
