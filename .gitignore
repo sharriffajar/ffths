@@ -3,3 +3,4 @@
 *.so
 *.so.*
 /dist
+/crates/ffths-run/target
