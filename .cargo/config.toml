@@ -1,0 +1,4 @@
+# Vectorize the pure-Rust h264encrs kernels (SAD, DCT, quant, half-pel build)
+# with the host CPU's SIMD. Output is byte-identical; only speed changes.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
