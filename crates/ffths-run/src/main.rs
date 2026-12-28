@@ -361,6 +361,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut height: Option<u32> = None;
     let mut fps: u32 = 30;
     let mut qindex: u8 = 0;
+    let mut tx_select = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -402,6 +403,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| format!("invalid --qindex value '{val}' (expected 0..=255)"))?;
                 i += 2;
+            }
+            "--tx-select" => {
+                tx_select = true;
+                i += 1;
             }
             other => {
                 return Err(format!("unknown encode-webm option '{other}'"));
@@ -495,7 +500,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                             };
                             let is_key = li == 0;
-                            let cfg = LossyConfig::new(qindex);
+                            let mut cfg = LossyConfig::new(qindex);
+                            cfg.tx_select = tx_select;
                             let res = if is_key {
                                 encode_intra_keyframe_lossy_cfg(&cur, cfg)
                                     .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
