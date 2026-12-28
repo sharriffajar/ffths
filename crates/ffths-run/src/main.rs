@@ -7,9 +7,15 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use eqfftrs_core::biquad::{Biquad, BiquadTopology, FilterType};
-use mkvrs_core::{demux, DocType, Muxer, MuxerConfig};
+#[cfg(feature = "h264")]
+use h264encrs_core::{
+    EncodeMode, Encoder as H264Encoder, EncoderConfig as H264EncoderConfig,
+    Yuv420Frame as H264Yuv420Frame,
+};
+use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, TrackType, VideoInfo};
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
+use vp9rs_core::{encode_intra_keyframe, Yuv420Frame as Vp9Yuv420Frame};
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -60,6 +66,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
         "probe" => cmd_probe(&args[1..]),
         "remux-mkv" => cmd_remux_mkv(&args[1..]),
         "audio-dsp" => cmd_audio_dsp(&args[1..]),
+        "encode-webm" => cmd_encode_webm(&args[1..]),
+        "encode-h264" => cmd_encode_h264(&args[1..]),
         "-h" | "--help" | "help" => {
             let mut out = io::stdout().lock();
             let _ = write!(out, "{}", usage());
@@ -73,7 +81,9 @@ fn usage() -> String {
     "Usage:\n  \
      ffths-run probe <input>\n  \
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
-     ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n"
+     ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
+     ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30]\n  \
+     ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless]  (opt-in: --features h264)\n"
         .to_owned()
 }
 
@@ -226,6 +236,283 @@ fn cmd_audio_dsp(args: &[String]) -> Result<(), String> {
     fs::write(output_path, &out_bytes)
         .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
     Ok(())
+}
+
+fn yuv420p_frame_layout(width: u32, height: u32) -> Result<(usize, usize, usize), String> {
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "invalid video dimensions {width}x{height} (must be non-zero)"
+        ));
+    }
+    let y_len = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or("frame luma size overflow")?;
+    let uv_w = width.div_ceil(2) as usize;
+    let uv_h = height.div_ceil(2) as usize;
+    let uv_len = uv_w.checked_mul(uv_h).ok_or("frame chroma size overflow")?;
+    let frame_bytes = y_len
+        .checked_add(uv_len.checked_mul(2).ok_or("frame size overflow")?)
+        .ok_or("frame size overflow")?;
+    Ok((y_len, uv_len, frame_bytes))
+}
+
+fn encode_webm_bytes(raw_yuv: &[u8], width: u32, height: u32, fps: u32) -> Result<Vec<u8>, String> {
+    if fps == 0 {
+        return Err("--fps must be greater than 0".to_owned());
+    }
+    let (_y_len, _uv_len, frame_bytes) = yuv420p_frame_layout(width, height)?;
+    if raw_yuv.is_empty() || raw_yuv.len() % frame_bytes != 0 {
+        return Err(format!(
+            "input YUV420P size ({} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)",
+            raw_yuv.len()
+        ));
+    }
+
+    let default_duration_ns = 1_000_000_000u64 / fps as u64;
+    let mut track = Track::new(1, TrackType::Video, "V_VP9");
+    track.default_duration = Some(default_duration_ns);
+    track.video = Some(VideoInfo {
+        pixel_width: width as u64,
+        pixel_height: height as u64,
+        display_width: Some(width as u64),
+        display_height: Some(height as u64),
+        alpha_mode: None,
+    });
+
+    let mut muxer = Muxer::new(MuxerConfig {
+        doc_type: DocType::WebM,
+        timecode_scale: 1_000_000,
+        muxing_app: "ffths-run".to_owned(),
+        writing_app: "ffths-run".to_owned(),
+        title: None,
+        write_cues: true,
+        max_cluster_duration_ms: 5_000,
+    });
+    muxer
+        .add_track(track)
+        .map_err(|e| format!("webm add_track failed: {e:?}"))?;
+
+    for (idx, frame_bytes_slice) in raw_yuv.chunks_exact(frame_bytes).enumerate() {
+        let frame = Vp9Yuv420Frame::from_packed(width, height, frame_bytes_slice)
+            .map_err(|e| format!("invalid YUV420P frame {idx}: {e}"))?;
+        let vp9_data = encode_intra_keyframe(&frame)
+            .map_err(|e| format!("VP9 encode failed on frame {idx}: {e}"))?;
+        let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
+        let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
+        let duration_ns = (next_pts_ns - pts_ns) as u64;
+        muxer
+            .add_packet(Packet {
+                track_number: 1,
+                timestamp_ns: pts_ns,
+                relative_timestamp: 0,
+                duration_ns: Some(duration_ns),
+                is_keyframe: true,
+                is_discardable: false,
+                is_invisible: false,
+                lacing: Lacing::None,
+                data: vp9_data,
+            })
+            .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
+    }
+
+    muxer
+        .finish()
+        .map_err(|e| format!("webm mux finish failed: {e:?}"))
+}
+
+fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err(
+            "usage: ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30]"
+                .to_owned(),
+        );
+    }
+
+    let input_path = Path::new(&args[0]);
+    let output_path = Path::new(&args[1]);
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut fps: u32 = 30;
+
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--width" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --width".to_owned())?;
+                width = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --width value '{val}'"))?,
+                );
+                i += 2;
+            }
+            "--height" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --height".to_owned())?;
+                height = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --height value '{val}'"))?,
+                );
+                i += 2;
+            }
+            "--fps" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --fps".to_owned())?;
+                fps = val
+                    .parse()
+                    .map_err(|_| format!("invalid --fps value '{val}'"))?;
+                i += 2;
+            }
+            other => {
+                return Err(format!("unknown encode-webm option '{other}'"));
+            }
+        }
+    }
+
+    let width = width.ok_or("missing required --width argument")?;
+    let height = height.ok_or("missing required --height argument")?;
+    let raw_yuv = fs::read(input_path)
+        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
+    let webm_bytes = encode_webm_bytes(&raw_yuv, width, height, fps)?;
+    fs::write(output_path, &webm_bytes)
+        .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
+    Ok(())
+}
+
+#[cfg(feature = "h264")]
+fn encode_h264_bytes(
+    raw_yuv: &[u8],
+    width: u32,
+    height: u32,
+    qp: u8,
+    lossless: bool,
+) -> Result<Vec<u8>, String> {
+    let (y_len, uv_len, frame_bytes) = yuv420p_frame_layout(width, height)?;
+    if raw_yuv.is_empty() || raw_yuv.len() % frame_bytes != 0 {
+        return Err(format!(
+            "input YUV420P size ({} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)",
+            raw_yuv.len()
+        ));
+    }
+
+    let (mode, effective_qp) = if lossless || qp == 0 {
+        (EncodeMode::IPcm, 0)
+    } else {
+        (EncodeMode::I16x16Cavlc, qp)
+    };
+    let config = H264EncoderConfig {
+        width,
+        height,
+        qp: effective_qp,
+        mode,
+    };
+    let mut encoder =
+        H264Encoder::new(config).map_err(|e| format!("H.264 encoder init failed: {e}"))?;
+
+    let mut out = Vec::new();
+    for (idx, frame_slice) in raw_yuv.chunks_exact(frame_bytes).enumerate() {
+        let frame = H264Yuv420Frame {
+            y: &frame_slice[..y_len],
+            u: &frame_slice[y_len..y_len + uv_len],
+            v: &frame_slice[y_len + uv_len..frame_bytes],
+        };
+        encoder
+            .encode_frame(frame, &mut out)
+            .map_err(|e| format!("H.264 encode failed on frame {idx}: {e}"))?;
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "h264")]
+fn cmd_encode_h264(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err(
+            "usage: ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless]"
+                .to_owned(),
+        );
+    }
+
+    let input_path = Path::new(&args[0]);
+    let output_path = Path::new(&args[1]);
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut fps: u32 = 30;
+    let mut qp: u8 = 28;
+    let mut lossless = false;
+
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--width" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --width".to_owned())?;
+                width = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --width value '{val}'"))?,
+                );
+                i += 2;
+            }
+            "--height" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --height".to_owned())?;
+                height = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --height value '{val}'"))?,
+                );
+                i += 2;
+            }
+            "--fps" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --fps".to_owned())?;
+                fps = val
+                    .parse()
+                    .map_err(|_| format!("invalid --fps value '{val}'"))?;
+                i += 2;
+            }
+            "--qp" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --qp".to_owned())?;
+                qp = val
+                    .parse()
+                    .map_err(|_| format!("invalid --qp value '{val}'"))?;
+                i += 2;
+            }
+            "--lossless" => {
+                lossless = true;
+                i += 1;
+            }
+            other => {
+                return Err(format!("unknown encode-h264 option '{other}'"));
+            }
+        }
+    }
+
+    if fps == 0 {
+        return Err("--fps must be greater than 0".to_owned());
+    }
+    let width = width.ok_or("missing required --width argument")?;
+    let height = height.ok_or("missing required --height argument")?;
+    let raw_yuv = fs::read(input_path)
+        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
+    let h264_bytes = encode_h264_bytes(&raw_yuv, width, height, qp, lossless)?;
+    fs::write(output_path, &h264_bytes)
+        .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
+    Ok(())
+}
+
+#[cfg(not(feature = "h264"))]
+fn cmd_encode_h264(_args: &[String]) -> Result<(), String> {
+    Err(
+        "encode-h264 is disabled in the default royalty-free build. Rebuild with `--features h264` to enable this opt-in, source-only research encoder (subject to H.264/AVC patent notice)."
+            .to_owned(),
+    )
 }
 
 fn infer_channel_layout(
@@ -548,5 +835,63 @@ mod tests {
         assert_eq!(parsed.tracks.len(), 1);
         assert_eq!(parsed.packets.len(), 1);
         assert_eq!(parsed.packets[0].data, vec![0xAA; 16]);
+    }
+
+    #[test]
+    fn encode_webm_roundtrip_demux() {
+        let w = 16u32;
+        let h = 16u32;
+        let y_len = (w * h) as usize;
+        let uv_len = ((w / 2) * (h / 2)) as usize;
+        let frame_len = y_len + uv_len * 2;
+        let mut raw = vec![0u8; frame_len * 2];
+        for i in 0..y_len {
+            raw[i] = (i as u8).wrapping_mul(3);
+            raw[frame_len + i] = (i as u8).wrapping_mul(5);
+        }
+        for i in 0..uv_len {
+            raw[y_len + i] = 128;
+            raw[y_len + uv_len + i] = 128;
+            raw[frame_len + y_len + i] = 120;
+            raw[frame_len + y_len + uv_len + i] = 136;
+        }
+
+        let webm = encode_webm_bytes(&raw, w, h, 30).unwrap();
+        let parsed = demux(&webm).unwrap();
+        assert_eq!(parsed.header.doc_type, DocType::WebM);
+        assert_eq!(parsed.tracks.len(), 1);
+        assert_eq!(parsed.tracks[0].codec_id, "V_VP9");
+        assert_eq!(parsed.packets.len(), 2);
+        assert!(parsed.packets.iter().all(|p| p.is_keyframe));
+    }
+
+    #[cfg(feature = "h264")]
+    #[test]
+    fn encode_h264_cavlc_and_ipcm() {
+        let w = 16u32;
+        let h = 16u32;
+        let y_len = (w * h) as usize;
+        let uv_len = ((w / 2) * (h / 2)) as usize;
+        let frame_len = y_len + uv_len * 2;
+        let mut raw = vec![128u8; frame_len * 2];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                raw[y * w as usize + x] = ((x * 16 + y * 4) % 256) as u8;
+            }
+        }
+
+        let cavlc = encode_h264_bytes(&raw, w, h, 28, false).unwrap();
+        assert!(cavlc.starts_with(&[0, 0, 0, 1]));
+        let ipcm = encode_h264_bytes(&raw, w, h, 0, false).unwrap();
+        assert!(ipcm.starts_with(&[0, 0, 0, 1]));
+        let lossless = encode_h264_bytes(&raw, w, h, 28, true).unwrap();
+        assert_eq!(ipcm, lossless);
+    }
+
+    #[cfg(not(feature = "h264"))]
+    #[test]
+    fn encode_h264_disabled_without_feature() {
+        let err = cmd_encode_h264(&[]).unwrap_err();
+        assert!(err.contains("--features h264"), "unexpected error: {err}");
     }
 }

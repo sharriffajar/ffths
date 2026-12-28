@@ -29,9 +29,11 @@ name = "ffths-run"
 version = "0.1.0"
 dependencies = [
  "eqfftrs-core",
+ "h264encrs-core",
  "mkvrs-core",
  "probers-core",
  "rematrixrs-core",
+ "vp9rs-core",
 ]
 
 [[package]]
@@ -40,6 +42,10 @@ version = "0.1.0"
 dependencies = [
  "ffths-core",
 ]
+
+[[package]]
+name = "h264encrs-core"
+version = "0.1.0"
 
 [[package]]
 name = "mkvrs-core"
@@ -51,4 +57,8 @@ version = "0.1.0"
 
 [[package]]
 name = "rematrixrs-core"
+version = "0.1.0"
+
+[[package]]
+name = "vp9rs-core"
 version = "0.1.0"

@@ -6,8 +6,14 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+h264 = ["dep:h264encrs-core"]
+
 [dependencies]
 probers-core = { path = "/root/probers/crates/probers-core" }
 mkvrs-core = { path = "/root/mkvrs/crates/mkvrs-core" }
 rematrixrs-core = { path = "/root/rematrixrs/crates/rematrixrs-core" }
 eqfftrs-core = { path = "/root/eqfftrs/crates/eqfftrs-core" }
+vp9rs-core = { path = "/root/vp9rs/crates/vp9rs-core" }
+h264encrs-core = { path = "/root/h264encrs/crates/h264encrs-core", optional = true }
