@@ -15,7 +15,10 @@ use h264encrs_core::{
 use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, TrackType, VideoInfo};
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
-use vp9rs_core::{encode_inter_frame, encode_intra_keyframe, Yuv420Frame as Vp9Yuv420Frame};
+use vp9rs_core::{
+    encode_inter_frame, encode_inter_frame_lossy, encode_intra_keyframe,
+    encode_intra_keyframe_lossy, Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+};
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -82,7 +85,7 @@ fn usage() -> String {
      ffths-run probe <input>\n  \
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
-     ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30]\n  \
+     ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
         .to_owned()
 }
@@ -356,6 +359,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
     let mut fps: u32 = 30;
+    let mut qindex: u8 = 0;
 
     let mut i = 2;
     while i < args.len() {
@@ -387,6 +391,15 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 fps = val
                     .parse()
                     .map_err(|_| format!("invalid --fps value '{val}'"))?;
+                i += 2;
+            }
+            "--qindex" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --qindex".to_owned())?;
+                qindex = val
+                    .parse()
+                    .map_err(|_| format!("invalid --qindex value '{val}' (expected 0..=255)"))?;
                 i += 2;
             }
             other => {
@@ -442,61 +455,26 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         .unwrap_or(1)
         .clamp(1, 12);
     const VP9_GOP: usize = 60;
-    let mut batch_buf = vec![0u8; frame_bytes * cores.min(total_frames)];
-    let mut prev_buf = vec![0u8; frame_bytes];
-    let mut has_prev = false;
     let mut idx = 0usize;
-    while idx < total_frames {
-        let count = cores.min(total_frames - idx);
-        let bytes = count * frame_bytes;
-        reader
-            .read_exact(&mut batch_buf[..bytes])
-            .map_err(|e| format!("failed to read frame batch at {idx}: {e}"))?;
-        let batch_slice = &batch_buf[..bytes];
-        let prev_slice = if has_prev {
-            Some(prev_buf.as_slice())
-        } else {
-            None
-        };
-        let mut results: Vec<Result<(bool, Vec<u8>), String>> =
-            (0..count).map(|_| Ok((false, Vec::new()))).collect();
-        std::thread::scope(|s| {
-            for (local_i, slot) in results.iter_mut().enumerate() {
-                let global_i = idx + local_i;
-                let cur_slice = &batch_slice[local_i * frame_bytes..(local_i + 1) * frame_bytes];
-                let ref_slice = if local_i > 0 {
-                    Some(&batch_slice[(local_i - 1) * frame_bytes..local_i * frame_bytes])
-                } else {
-                    prev_slice
-                };
-                s.spawn(move || {
-                    let is_key = global_i % VP9_GOP == 0 || ref_slice.is_none();
-                    let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
-                        Ok(f) => f,
-                        Err(e) => {
-                            *slot = Err(format!("invalid YUV420P frame: {e}"));
-                            return;
-                        }
-                    };
-                    *slot = if is_key {
-                        encode_intra_keyframe(&cur)
-                            .map(|d| (true, d))
-                            .map_err(|e| format!("VP9 encode failed: {e}"))
-                    } else {
-                        match Vp9Yuv420Frame::from_packed(width, height, ref_slice.unwrap()) {
-                            Ok(prev) => encode_inter_frame(&cur, &prev)
-                                .map(|d| (false, d))
-                                .map_err(|e| format!("VP9 inter encode failed: {e}")),
-                            Err(e) => Err(format!("invalid prev YUV420P frame: {e}")),
-                        }
-                    };
-                });
-            }
-        });
-        prev_buf.copy_from_slice(&batch_slice[(count - 1) * frame_bytes..count * frame_bytes]);
-        has_prev = true;
-        for item in results {
-            let (is_keyframe, vp9_data) = item?;
+    if qindex > 0 {
+        let mut frame_buf = vec![0u8; frame_bytes];
+        let mut prev_rec: Option<Vp9Yuv420Buf> = None;
+        while idx < total_frames {
+            reader
+                .read_exact(&mut frame_buf)
+                .map_err(|e| format!("failed to read frame {idx}: {e}"))?;
+            let cur = Vp9Yuv420Frame::from_packed(width, height, &frame_buf)
+                .map_err(|e| format!("invalid YUV420P frame: {e}"))?;
+            let is_key = idx % VP9_GOP == 0 || prev_rec.is_none();
+            let (vp9_data, rec) = if is_key {
+                encode_intra_keyframe_lossy(&cur, qindex)
+                    .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))?
+            } else {
+                let prev = prev_rec.as_ref().unwrap().as_frame();
+                encode_inter_frame_lossy(&cur, &prev, qindex)
+                    .map_err(|e| format!("VP9 lossy inter encode failed: {e}"))?
+            };
+            prev_rec = Some(rec);
             let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
             let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
             let duration_ns = (next_pts_ns - pts_ns) as u64;
@@ -506,7 +484,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     timestamp_ns: pts_ns,
                     relative_timestamp: 0,
                     duration_ns: Some(duration_ns),
-                    is_keyframe,
+                    is_keyframe: is_key,
                     is_discardable: false,
                     is_invisible: false,
                     lacing: Lacing::None,
@@ -514,6 +492,81 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 })
                 .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
             idx += 1;
+        }
+    } else {
+        let mut batch_buf = vec![0u8; frame_bytes * cores.min(total_frames)];
+        let mut prev_buf = vec![0u8; frame_bytes];
+        let mut has_prev = false;
+        while idx < total_frames {
+            let count = cores.min(total_frames - idx);
+            let bytes = count * frame_bytes;
+            reader
+                .read_exact(&mut batch_buf[..bytes])
+                .map_err(|e| format!("failed to read frame batch at {idx}: {e}"))?;
+            let batch_slice = &batch_buf[..bytes];
+            let prev_slice = if has_prev {
+                Some(prev_buf.as_slice())
+            } else {
+                None
+            };
+            let mut results: Vec<Result<(bool, Vec<u8>), String>> =
+                (0..count).map(|_| Ok((false, Vec::new()))).collect();
+            std::thread::scope(|s| {
+                for (local_i, slot) in results.iter_mut().enumerate() {
+                    let global_i = idx + local_i;
+                    let cur_slice =
+                        &batch_slice[local_i * frame_bytes..(local_i + 1) * frame_bytes];
+                    let ref_slice = if local_i > 0 {
+                        Some(&batch_slice[(local_i - 1) * frame_bytes..local_i * frame_bytes])
+                    } else {
+                        prev_slice
+                    };
+                    s.spawn(move || {
+                        let is_key = global_i % VP9_GOP == 0 || ref_slice.is_none();
+                        let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                *slot = Err(format!("invalid YUV420P frame: {e}"));
+                                return;
+                            }
+                        };
+                        *slot = if is_key {
+                            encode_intra_keyframe(&cur)
+                                .map(|d| (true, d))
+                                .map_err(|e| format!("VP9 encode failed: {e}"))
+                        } else {
+                            match Vp9Yuv420Frame::from_packed(width, height, ref_slice.unwrap()) {
+                                Ok(prev) => encode_inter_frame(&cur, &prev)
+                                    .map(|d| (false, d))
+                                    .map_err(|e| format!("VP9 inter encode failed: {e}")),
+                                Err(e) => Err(format!("invalid prev YUV420P frame: {e}")),
+                            }
+                        };
+                    });
+                }
+            });
+            prev_buf.copy_from_slice(&batch_slice[(count - 1) * frame_bytes..count * frame_bytes]);
+            has_prev = true;
+            for item in results {
+                let (is_keyframe, vp9_data) = item?;
+                let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
+                let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
+                let duration_ns = (next_pts_ns - pts_ns) as u64;
+                muxer
+                    .add_packet(Packet {
+                        track_number: 1,
+                        timestamp_ns: pts_ns,
+                        relative_timestamp: 0,
+                        duration_ns: Some(duration_ns),
+                        is_keyframe,
+                        is_discardable: false,
+                        is_invisible: false,
+                        lacing: Lacing::None,
+                        data: vp9_data,
+                    })
+                    .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
+                idx += 1;
+            }
         }
     }
 
