@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use eqfftrs_core::biquad::{Biquad, BiquadTopology, FilterType};
 #[cfg(feature = "h264")]
 use h264encrs_core::{
-    EncodeMode, Encoder as H264Encoder, EncoderConfig as H264EncoderConfig,
+    EncodeMode, Encoder as H264Encoder, EncoderConfig as H264EncoderConfig, Preset as H264Preset,
     Yuv420Frame as H264Yuv420Frame,
 };
 use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, TrackType, VideoInfo};
@@ -383,6 +383,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(feature = "h264")]
+#[allow(clippy::too_many_arguments)]
 fn encode_h264_bytes(
     raw_yuv: &[u8],
     width: u32,
@@ -391,6 +392,7 @@ fn encode_h264_bytes(
     lossless: bool,
     intra_only: bool,
     gop: u32,
+    preset: H264Preset,
 ) -> Result<Vec<u8>, String> {
     let (y_len, uv_len, frame_bytes) = yuv420p_frame_layout(width, height)?;
     if raw_yuv.is_empty() || raw_yuv.len() % frame_bytes != 0 {
@@ -415,6 +417,7 @@ fn encode_h264_bytes(
     };
     let mut encoder =
         H264Encoder::new(config).map_err(|e| format!("H.264 encoder init failed: {e}"))?;
+    encoder.set_preset(preset);
     if mode == EncodeMode::I16x16Inter {
         encoder.set_keyframe_interval(gop.max(1));
     }
@@ -437,7 +440,7 @@ fn encode_h264_bytes(
 fn cmd_encode_h264(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err(
-            "usage: ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]"
+            "usage: ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60] [--preset ultrafast|balanced|quality]"
                 .to_owned(),
         );
     }
@@ -451,6 +454,7 @@ fn cmd_encode_h264(args: &[String]) -> Result<(), String> {
     let mut lossless = false;
     let mut intra_only = false;
     let mut gop: u32 = 60;
+    let mut preset = H264Preset::Balanced;
 
     let mut i = 2;
     while i < args.len() {
@@ -510,6 +514,22 @@ fn cmd_encode_h264(args: &[String]) -> Result<(), String> {
                     .map_err(|_| format!("invalid --gop value '{val}'"))?;
                 i += 2;
             }
+            "--preset" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --preset".to_owned())?;
+                preset = match val.as_str() {
+                    "ultrafast" => H264Preset::Ultrafast,
+                    "balanced" => H264Preset::Balanced,
+                    "quality" => H264Preset::Quality,
+                    other => {
+                        return Err(format!(
+                            "invalid --preset value '{other}' (expected ultrafast, balanced, or quality)"
+                        ));
+                    }
+                };
+                i += 2;
+            }
             other => {
                 return Err(format!("unknown encode-h264 option '{other}'"));
             }
@@ -523,7 +543,9 @@ fn cmd_encode_h264(args: &[String]) -> Result<(), String> {
     let height = height.ok_or("missing required --height argument")?;
     let raw_yuv = fs::read(input_path)
         .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
-    let h264_bytes = encode_h264_bytes(&raw_yuv, width, height, qp, lossless, intra_only, gop)?;
+    let h264_bytes = encode_h264_bytes(
+        &raw_yuv, width, height, qp, lossless, intra_only, gop, preset,
+    )?;
     fs::write(output_path, &h264_bytes)
         .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
     Ok(())
@@ -902,13 +924,17 @@ mod tests {
             }
         }
 
-        let cavlc = encode_h264_bytes(&raw, w, h, 28, false, true, 60).unwrap();
+        let cavlc =
+            encode_h264_bytes(&raw, w, h, 28, false, true, 60, H264Preset::Balanced).unwrap();
         assert!(cavlc.starts_with(&[0, 0, 0, 1]));
-        let inter = encode_h264_bytes(&raw, w, h, 28, false, false, 60).unwrap();
+        let inter =
+            encode_h264_bytes(&raw, w, h, 28, false, false, 60, H264Preset::Balanced).unwrap();
         assert!(inter.starts_with(&[0, 0, 0, 1]));
-        let ipcm = encode_h264_bytes(&raw, w, h, 0, false, false, 60).unwrap();
+        let ipcm =
+            encode_h264_bytes(&raw, w, h, 0, false, false, 60, H264Preset::Balanced).unwrap();
         assert!(ipcm.starts_with(&[0, 0, 0, 1]));
-        let lossless = encode_h264_bytes(&raw, w, h, 28, true, false, 60).unwrap();
+        let lossless =
+            encode_h264_bytes(&raw, w, h, 28, true, false, 60, H264Preset::Balanced).unwrap();
         assert_eq!(ipcm, lossless);
     }
 
