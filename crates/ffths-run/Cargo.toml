@@ -9,6 +9,7 @@ publish = false
 [features]
 default = []
 h264 = ["dep:h264encrs-core"]
+h264-avx2 = ["h264", "h264encrs-core/avx2"]
 
 [dependencies]
 probers-core = { path = "../../../probers/crates/probers-core" }

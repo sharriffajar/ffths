@@ -382,7 +382,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "h264")]
+#[cfg(all(feature = "h264", test))]
 #[allow(clippy::too_many_arguments)]
 fn encode_h264_bytes(
     raw_yuv: &[u8],
@@ -541,13 +541,61 @@ fn cmd_encode_h264(args: &[String]) -> Result<(), String> {
     }
     let width = width.ok_or("missing required --width argument")?;
     let height = height.ok_or("missing required --height argument")?;
-    let raw_yuv = fs::read(input_path)
-        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
-    let h264_bytes = encode_h264_bytes(
-        &raw_yuv, width, height, qp, lossless, intra_only, gop, preset,
-    )?;
-    fs::write(output_path, &h264_bytes)
-        .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
+    let (y_len, uv_len, frame_bytes) = yuv420p_frame_layout(width, height)?;
+    let file_len = fs::metadata(input_path)
+        .map_err(|e| format!("failed to stat '{}': {e}", input_path.display()))?
+        .len();
+    if file_len == 0 || file_len % (frame_bytes as u64) != 0 {
+        return Err(format!(
+            "input YUV420P size ({file_len} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)"
+        ));
+    }
+
+    let (mode, effective_qp) = if lossless || qp == 0 {
+        (EncodeMode::IPcm, 0)
+    } else if intra_only {
+        (EncodeMode::I16x16Cavlc, qp)
+    } else {
+        (EncodeMode::I16x16Inter, qp)
+    };
+    let config = H264EncoderConfig {
+        width,
+        height,
+        qp: effective_qp,
+        mode,
+    };
+    let mut encoder =
+        H264Encoder::new(config).map_err(|e| format!("H.264 encoder init failed: {e}"))?;
+    encoder.set_preset(preset);
+    if mode == EncodeMode::I16x16Inter {
+        encoder.set_keyframe_interval(gop.max(1));
+    }
+
+    use std::io::{Read, Write};
+    let mut reader = fs::File::open(input_path)
+        .map_err(|e| format!("failed to open '{}': {e}", input_path.display()))?;
+    let mut writer = fs::File::create(output_path)
+        .map_err(|e| format!("failed to create '{}': {e}", output_path.display()))?;
+    let mut frame_buf = vec![0u8; frame_bytes];
+    let mut pkt_buf = Vec::with_capacity(64 * 1024);
+    let num_frames = file_len / (frame_bytes as u64);
+    for idx in 0..num_frames {
+        reader
+            .read_exact(&mut frame_buf)
+            .map_err(|e| format!("failed to read frame {idx}: {e}"))?;
+        let frame = H264Yuv420Frame {
+            y: &frame_buf[..y_len],
+            u: &frame_buf[y_len..y_len + uv_len],
+            v: &frame_buf[y_len + uv_len..frame_bytes],
+        };
+        pkt_buf.clear();
+        encoder
+            .encode_frame(frame, &mut pkt_buf)
+            .map_err(|e| format!("H.264 encode failed on frame {idx}: {e}"))?;
+        writer
+            .write_all(&pkt_buf)
+            .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
+    }
     Ok(())
 }
 
