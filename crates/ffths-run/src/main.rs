@@ -16,8 +16,9 @@ use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, Trac
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
-    encode_inter_frame, encode_inter_frame_lossy, encode_intra_keyframe,
-    encode_intra_keyframe_lossy, Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+    encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
+    encode_intra_keyframe_lossy_cfg, LossyConfig, Yuv420Buf as Vp9Yuv420Buf,
+    Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -494,12 +495,13 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                             };
                             let is_key = li == 0;
+                            let cfg = LossyConfig::new(qindex);
                             let res = if is_key {
-                                encode_intra_keyframe_lossy(&cur, qindex)
+                                encode_intra_keyframe_lossy_cfg(&cur, cfg)
                                     .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
                             } else {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
-                                encode_inter_frame_lossy(&cur, &prev, qindex)
+                                encode_inter_frame_lossy_cfg(&cur, &prev, cfg)
                                     .map_err(|e| format!("VP9 lossy inter encode failed: {e}"))
                             };
                             match res {
