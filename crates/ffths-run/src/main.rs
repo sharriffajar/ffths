@@ -457,41 +457,87 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     const VP9_GOP: usize = 60;
     let mut idx = 0usize;
     if qindex > 0 {
-        let mut frame_buf = vec![0u8; frame_bytes];
-        let mut prev_rec: Option<Vp9Yuv420Buf> = None;
+        type GopPackets = Vec<(bool, Vec<u8>)>;
+        let gop_bytes = frame_bytes.saturating_mul(VP9_GOP);
+        let max_budget = 1024usize * 1024 * 1024;
+        let gop_workers = max_budget
+            .checked_div(gop_bytes)
+            .unwrap_or(1)
+            .clamp(1, cores);
+        let mut wave_buf = vec![0u8; frame_bytes * (VP9_GOP * gop_workers).min(total_frames)];
         while idx < total_frames {
+            let wave_frames = (VP9_GOP * gop_workers).min(total_frames - idx);
+            let wave_bytes = wave_frames * frame_bytes;
             reader
-                .read_exact(&mut frame_buf)
-                .map_err(|e| format!("failed to read frame {idx}: {e}"))?;
-            let cur = Vp9Yuv420Frame::from_packed(width, height, &frame_buf)
-                .map_err(|e| format!("invalid YUV420P frame: {e}"))?;
-            let is_key = idx % VP9_GOP == 0 || prev_rec.is_none();
-            let (vp9_data, rec) = if is_key {
-                encode_intra_keyframe_lossy(&cur, qindex)
-                    .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))?
-            } else {
-                let prev = prev_rec.as_ref().unwrap().as_frame();
-                encode_inter_frame_lossy(&cur, &prev, qindex)
-                    .map_err(|e| format!("VP9 lossy inter encode failed: {e}"))?
-            };
-            prev_rec = Some(rec);
-            let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
-            let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
-            let duration_ns = (next_pts_ns - pts_ns) as u64;
-            muxer
-                .add_packet(Packet {
-                    track_number: 1,
-                    timestamp_ns: pts_ns,
-                    relative_timestamp: 0,
-                    duration_ns: Some(duration_ns),
-                    is_keyframe: is_key,
-                    is_discardable: false,
-                    is_invisible: false,
-                    lacing: Lacing::None,
-                    data: vp9_data,
-                })
-                .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
-            idx += 1;
+                .read_exact(&mut wave_buf[..wave_bytes])
+                .map_err(|e| format!("failed to read GOP wave at frame {idx}: {e}"))?;
+            let num_gops = wave_frames.div_ceil(VP9_GOP);
+            let mut gop_results: Vec<Result<GopPackets, String>> =
+                (0..num_gops).map(|_| Ok(Vec::new())).collect();
+            let wave_slice = &wave_buf[..wave_bytes];
+            std::thread::scope(|s| {
+                for (g, slot) in gop_results.iter_mut().enumerate() {
+                    let g_start = g * VP9_GOP;
+                    let g_end = (g_start + VP9_GOP).min(wave_frames);
+                    let g_slice = &wave_slice[g_start * frame_bytes..g_end * frame_bytes];
+                    s.spawn(move || {
+                        let g_len = g_end - g_start;
+                        let mut pkts = Vec::with_capacity(g_len);
+                        let mut prev_rec: Option<Vp9Yuv420Buf> = None;
+                        for li in 0..g_len {
+                            let cur_slice = &g_slice[li * frame_bytes..(li + 1) * frame_bytes];
+                            let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
+                                Ok(f) => f,
+                                Err(e) => {
+                                    *slot = Err(format!("invalid YUV420P frame: {e}"));
+                                    return;
+                                }
+                            };
+                            let is_key = li == 0;
+                            let res = if is_key {
+                                encode_intra_keyframe_lossy(&cur, qindex)
+                                    .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
+                            } else {
+                                let prev = prev_rec.as_ref().unwrap().as_frame();
+                                encode_inter_frame_lossy(&cur, &prev, qindex)
+                                    .map_err(|e| format!("VP9 lossy inter encode failed: {e}"))
+                            };
+                            match res {
+                                Ok((vp9_data, rec)) => {
+                                    prev_rec = Some(rec);
+                                    pkts.push((is_key, vp9_data));
+                                }
+                                Err(e) => {
+                                    *slot = Err(e);
+                                    return;
+                                }
+                            }
+                        }
+                        *slot = Ok(pkts);
+                    });
+                }
+            });
+            for gop_res in gop_results {
+                for (is_key, vp9_data) in gop_res? {
+                    let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
+                    let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
+                    let duration_ns = (next_pts_ns - pts_ns) as u64;
+                    muxer
+                        .add_packet(Packet {
+                            track_number: 1,
+                            timestamp_ns: pts_ns,
+                            relative_timestamp: 0,
+                            duration_ns: Some(duration_ns),
+                            is_keyframe: is_key,
+                            is_discardable: false,
+                            is_invisible: false,
+                            lacing: Lacing::None,
+                            data: vp9_data,
+                        })
+                        .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
+                    idx += 1;
+                }
+            }
         }
     } else {
         let mut batch_buf = vec![0u8; frame_bytes * cores.min(total_frames)];
