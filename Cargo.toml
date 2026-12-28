@@ -5,6 +5,7 @@ members = [
     "crates/ffths",
     "crates/ffths-diff-test",
     "crates/ffths-web",
+    "crates/ffths-run",
 ]
 
 [workspace.package]

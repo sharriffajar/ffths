@@ -3,6 +3,10 @@
 version = 3
 
 [[package]]
+name = "eqfftrs-core"
+version = "0.1.0"
+
+[[package]]
 name = "ffths"
 version = "0.1.0"
 dependencies = [
@@ -21,8 +25,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffths-run"
+version = "0.1.0"
+dependencies = [
+ "eqfftrs-core",
+ "mkvrs-core",
+ "probers-core",
+ "rematrixrs-core",
+]
+
+[[package]]
 name = "ffths-web"
 version = "0.1.0"
 dependencies = [
  "ffths-core",
 ]
+
+[[package]]
+name = "mkvrs-core"
+version = "0.1.0"
+
+[[package]]
+name = "probers-core"
+version = "0.1.0"
+
+[[package]]
+name = "rematrixrs-core"
+version = "0.1.0"

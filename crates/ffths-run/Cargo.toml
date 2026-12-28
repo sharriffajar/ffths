@@ -1,0 +1,13 @@
+[package]
+name = "ffths-run"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+probers-core = { path = "/root/probers/crates/probers-core" }
+mkvrs-core = { path = "/root/mkvrs/crates/mkvrs-core" }
+rematrixrs-core = { path = "/root/rematrixrs/crates/rematrixrs-core" }
+eqfftrs-core = { path = "/root/eqfftrs/crates/eqfftrs-core" }
