@@ -31,8 +31,8 @@ impl XorShift64 {
 }
 
 fn assert_planks_metadata() {
-    assert_eq!(ALL_PLANKS.len(), 31, "expected 31 planks");
-    assert_eq!(PLANK_COUNT, 31, "PLANK_COUNT must be 31");
+    assert_eq!(ALL_PLANKS.len(), 45, "expected 45 planks");
+    assert_eq!(PLANK_COUNT, 45, "PLANK_COUNT must be 45");
     let mut ids = BTreeSet::new();
     let root = Path::new("/root");
     let mut present_dirs = 0usize;
@@ -58,7 +58,7 @@ fn assert_planks_metadata() {
         assert!(dir.is_dir(), "missing plank directory: {}", dir.display());
         present_dirs += 1;
     }
-    println!("[PASS] plank registry: {present_dirs}/31 directories & metadata verified");
+    println!("[PASS] plank registry: {present_dirs}/45 directories & metadata verified");
 }
 
 fn assert_ld_preload_parser() {
@@ -385,8 +385,8 @@ fn assert_exports_and_exec_dry_run() {
     assert!(json.starts_with("{\n"), "JSON must start with object");
     assert!(json.trim_end().ends_with('}'), "JSON must end with object");
     assert!(
-        json.contains("\"replaced_planks\": 31"),
-        "expected 31 replaced planks"
+        json.contains("\"replaced_planks\": 45"),
+        "expected 45 replaced planks"
     );
     assert!(json.contains("\"libass.so.9\""));
     assert!(json.contains("\"libplacebo.so.338\""));
