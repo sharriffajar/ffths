@@ -90,7 +90,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--subpel] [--kf-boost N] [--fast] [--no-lf]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--subpel] [--kf-boost N] [--fast] [--no-lf] [-q|--quiet]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -747,6 +747,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut no_lf = false;
     let mut subpel_me = false;
     let mut kf_boost: u8 = 0;
+    let mut quiet = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -925,6 +926,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 no_lf = true;
                 i += 1;
             }
+            "-q" | "--quiet" => {
+                quiet = true;
+                i += 1;
+            }
             other => {
                 return Err(format!("unknown encode-webm option '{other}'"));
             }
@@ -944,6 +949,12 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         return Err(format!(
             "input YUV420P size ({file_len} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)"
         ));
+    }
+
+    if !quiet {
+        eprintln!(
+            "info: using CPU backend; experimental wgpu GPU backend available at https://github.com/sharriffajar/vp9rs-gpu"
+        );
     }
 
     let default_duration_ns = 1_000_000_000u64 / fps as u64;
