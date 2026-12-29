@@ -16,7 +16,8 @@ use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, Trac
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
-    crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs,
+    build_show_existing_frame_packet, build_superframe, crf_to_q, encode_inter_frame,
+    encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs, encode_inter_frame_lossy_refs_show,
     encode_intra_keyframe, encode_intra_keyframe_lossy_cfg, mux_webm_vp9, rgba_to_yuva420,
     BitrateMode, LossyConfig, RateControlMode, RateController, WebmFrame,
     Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
@@ -89,7 +90,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -715,6 +716,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut tx_32x32 = false;
     let mut intra_modes = false;
     let mut multi_ref = false;
+    let mut altref_lag: usize = 0;
     let mut adaptive_split = true;
 
     let mut i = 2;
@@ -812,6 +814,13 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             "--multi-ref" => {
                 multi_ref = true;
                 i += 1;
+            }
+            "--altref-lag" => {
+                let v = args.get(i + 1).ok_or("missing value for --altref-lag")?;
+                altref_lag = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --altref-lag '{v}' (expected integer >= 0)"))?;
+                i += 2;
             }
             "--adaptive-split" => {
                 adaptive_split = true;
@@ -922,9 +931,29 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         let mut prev_rec: Option<Vp9Yuv420Buf> = None;
                         let mut golden_rec: Option<Vp9Yuv420Buf> = None;
                         let mut altref_rec: Option<Vp9Yuv420Buf> = None;
+                        let mut altref_target: Option<usize> = None;
                         let mut g_slot: u8 = 1;
                         let mut a_slot: u8 = 2;
                         for li in 0..g_len {
+                            let is_key = li == 0;
+                            if altref_lag > 0 && !is_key && altref_target == Some(li) {
+                                // Emit 1-byte show_existing_frame(slot 2); decoder does NOT
+                                // refresh LAST (slot 0), so prev_rec stays at frame li - 1.
+                                let show_pkt = match build_show_existing_frame_packet(2) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        *slot = Err(format!("show_existing_frame failed: {e}"));
+                                        return;
+                                    }
+                                };
+                                if let Some(controller) = rc.as_mut() {
+                                    controller.update(false, show_pkt.len());
+                                }
+                                altref_target = None;
+                                pkts.push((false, show_pkt));
+                                continue;
+                            }
+
                             let cur_slice = &g_slice[li * frame_bytes..(li + 1) * frame_bytes];
                             let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
                                 Ok(f) => f,
@@ -933,9 +962,6 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                     return;
                                 }
                             };
-                            let is_key = li == 0;
-                            let update_g = multi_ref && !is_key && li % 12 == 0;
-                            let next_g = if g_slot == 1 { 2 } else { 1 };
                             let q_for_frame = match rc.as_ref() {
                                 Some(controller) => controller.next_q(is_key, width, height),
                                 None => qindex,
@@ -945,9 +971,75 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             cfg.tx_32x32 = tx_32x32;
                             cfg.intra_modes = intra_modes;
                             cfg.adaptive_split = adaptive_split;
+
+                            // Lookahead hidden ALTREF (slot 2) packed into a WebM-safe superframe
+                            // with the current visible frame. Slot 1 stays pinned to the keyframe.
+                            let mut hidden_alt_pkt: Option<Vec<u8>> = None;
+                            if altref_lag > 0
+                                && !is_key
+                                && altref_target.is_none()
+                                && li + altref_lag < g_len
+                            {
+                                let t_li = li + altref_lag;
+                                let t_slice =
+                                    &g_slice[t_li * frame_bytes..(t_li + 1) * frame_bytes];
+                                let t_frame =
+                                    match Vp9Yuv420Frame::from_packed(width, height, t_slice) {
+                                        Ok(f) => f,
+                                        Err(e) => {
+                                            *slot =
+                                                Err(format!("invalid altref YUV420P frame: {e}"));
+                                            return;
+                                        }
+                                    };
+                                let mut alt_cfg = cfg;
+                                alt_cfg.q_idx = q_for_frame.saturating_sub(4).max(1);
+                                let prev = prev_rec.as_ref().unwrap().as_frame();
+                                match encode_inter_frame_lossy_refs_show(
+                                    &t_frame,
+                                    &prev,
+                                    None,
+                                    None,
+                                    [0, 1, 2],
+                                    0x04,
+                                    false,
+                                    alt_cfg,
+                                ) {
+                                    Ok((pkt, rec)) => {
+                                        if let Some(controller) = rc.as_mut() {
+                                            controller.update(false, pkt.len());
+                                        }
+                                        hidden_alt_pkt = Some(pkt);
+                                        altref_rec = Some(rec);
+                                        altref_target = Some(t_li);
+                                    }
+                                    Err(e) => {
+                                        *slot = Err(format!("hidden ALTREF encode failed: {e}"));
+                                        return;
+                                    }
+                                }
+                            }
+
+                            let update_g =
+                                altref_lag == 0 && multi_ref && !is_key && li % 12 == 0;
+                            let next_g = if g_slot == 1 { 2 } else { 1 };
                             let res = if is_key {
                                 encode_intra_keyframe_lossy_cfg(&cur, cfg)
                                     .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
+                            } else if altref_lag > 0 {
+                                let prev = prev_rec.as_ref().unwrap().as_frame();
+                                let golden = golden_rec.as_ref().map(|b| b.as_frame());
+                                let altref = altref_rec.as_ref().map(|b| b.as_frame());
+                                encode_inter_frame_lossy_refs(
+                                    &cur,
+                                    &prev,
+                                    golden.as_ref(),
+                                    altref.as_ref(),
+                                    [0, 1, 2],
+                                    0x01,
+                                    cfg,
+                                )
+                                .map_err(|e| format!("VP9 lossy altref-P encode failed: {e}"))
                             } else if multi_ref {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 let golden = golden_rec.as_ref().map(|b| b.as_frame());
@@ -977,7 +1069,13 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                     if let Some(controller) = rc.as_mut() {
                                         controller.update(is_key, vp9_data.len());
                                     }
-                                    if multi_ref {
+                                    if altref_lag > 0 {
+                                        if is_key {
+                                            golden_rec = Some(rec.clone());
+                                            altref_rec = None;
+                                            altref_target = None;
+                                        }
+                                    } else if multi_ref {
                                         if is_key {
                                             golden_rec = Some(rec.clone());
                                             altref_rec = None;
@@ -991,7 +1089,20 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                         }
                                     }
                                     prev_rec = Some(rec);
-                                    pkts.push((is_key, vp9_data));
+                                    let final_pkt = if let Some(alt_pkt) = hidden_alt_pkt {
+                                        match build_superframe(&[&alt_pkt, &vp9_data]) {
+                                            Ok(sf) => sf,
+                                            Err(e) => {
+                                                *slot = Err(format!(
+                                                    "VP9 superframe build failed: {e}"
+                                                ));
+                                                return;
+                                            }
+                                        }
+                                    } else {
+                                        vp9_data
+                                    };
+                                    pkts.push((is_key, final_pkt));
                                 }
                                 Err(e) => {
                                     *slot = Err(e);
