@@ -952,6 +952,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 let golden = golden_rec.as_ref().map(|b| b.as_frame());
                                 let altref = altref_rec.as_ref().map(|b| b.as_frame());
+                                // Invariant: refresh writes the current frame to `next_g` before
+                                // rotation sets `a_slot = old g_slot`, so after the first rotation
+                                // ALTREF always holds the previous GOLDEN anchor. Before li == 12,
+                                // slot 2 still holds the keyframe and altref_rec is intentionally None.
                                 let refresh = 0x01u8 | if update_g { 1u8 << next_g } else { 0 };
                                 encode_inter_frame_lossy_refs(
                                     &cur,
