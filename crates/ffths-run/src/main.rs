@@ -695,6 +695,31 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn available_gop_budget_bytes() -> u64 {
+    const HEADROOM: u64 = 1024 * 1024 * 1024; // 1 GiB reserved for OS and encoders
+    const FALLBACK: u64 = 1024 * 1024 * 1024;
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            if let Some(avail) = parse_mem_available_bytes(&meminfo) {
+                return avail.saturating_sub(HEADROOM);
+            }
+        }
+    }
+    FALLBACK
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_mem_available_bytes(meminfo: &str) -> Option<u64> {
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
 fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err(
@@ -898,12 +923,12 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     };
     if qindex > 0 || rc_mode_sel.is_some() {
         type GopPackets = Vec<(bool, Vec<u8>)>;
-        let gop_bytes = frame_bytes.saturating_mul(VP9_GOP);
-        let max_budget = 1024usize * 1024 * 1024;
+        let gop_bytes = (frame_bytes as u64).saturating_mul(VP9_GOP as u64);
+        let max_budget = available_gop_budget_bytes();
         let gop_workers = max_budget
             .checked_div(gop_bytes)
             .unwrap_or(1)
-            .clamp(1, cores);
+            .clamp(1, cores as u64) as usize;
         let mut wave_buf = vec![0u8; frame_bytes * (VP9_GOP * gop_workers).min(total_frames)];
         while idx < total_frames {
             let wave_frames = (VP9_GOP * gop_workers).min(total_frames - idx);
@@ -1859,5 +1884,12 @@ mod tests {
     fn encode_h264_disabled_without_feature() {
         let err = cmd_encode_h264(&[]).unwrap_err();
         assert!(err.contains("--features h264"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parse_mem_available_bytes_works() {
+        let sample = "MemTotal:        8192000 kB\nMemFree:         2048000 kB\nMemAvailable:    6144000 kB\n";
+        assert_eq!(parse_mem_available_bytes(sample), Some(6144000 * 1024));
+        assert_eq!(parse_mem_available_bytes("MemTotal: 1024 kB\n"), None);
     }
 }
