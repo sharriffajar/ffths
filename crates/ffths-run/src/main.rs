@@ -90,7 +90,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--fast] [--no-lf]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--subpel] [--kf-boost N] [--fast] [--no-lf]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -745,6 +745,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut adaptive_split = true;
     let mut fast_me = false;
     let mut no_lf = false;
+    let mut subpel_me = false;
+    let mut kf_boost: u8 = 0;
 
     let mut i = 2;
     while i < args.len() {
@@ -872,6 +874,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
+                        kf_boost = 0;
                     }
                     "fast" => {
                         fast_me = true;
@@ -879,6 +882,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
+                        kf_boost = 0;
                     }
                     "balanced" => {
                         fast_me = false;
@@ -886,6 +890,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
+                        kf_boost = 28;
                     }
                     "quality" => {
                         fast_me = false;
@@ -893,6 +898,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = true;
                         tx_32x32 = true;
                         intra_modes = true;
+                        kf_boost = 48;
                     }
                     other => {
                         return Err(format!(
@@ -900,6 +906,19 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         ));
                     }
                 }
+                i += 2;
+            }
+            "--subpel" => {
+                subpel_me = true;
+                i += 1;
+            }
+            "--kf-boost" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --kf-boost".to_owned())?;
+                kf_boost = val
+                    .parse()
+                    .map_err(|_| format!("invalid --kf-boost value '{val}' (expected 0..=200)"))?;
                 i += 2;
             }
             "--no-lf" => {
@@ -1079,12 +1098,18 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 Some(controller) => controller.next_q(is_key, width, height),
                                 None => qindex,
                             };
+                            let q_for_frame = if is_key && kf_boost > 0 && q_for_frame > 0 {
+                                q_for_frame.saturating_sub(kf_boost).max(8)
+                            } else {
+                                q_for_frame
+                            };
                             let mut cfg = LossyConfig::new(q_for_frame);
                             cfg.tx_select = tx_select;
                             cfg.tx_32x32 = tx_32x32;
                             cfg.intra_modes = intra_modes;
                             cfg.adaptive_split = adaptive_split;
                             cfg.fast_me = fast_me;
+                            cfg.subpel_me = subpel_me;
                             if no_lf {
                                 cfg.loop_filter_level = 0;
                             }
