@@ -16,7 +16,7 @@ use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, Trac
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
-    crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
+    encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
     encode_intra_keyframe_lossy_cfg, BitrateMode, LossyConfig, RateControlMode, RateController,
     Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
 };
@@ -529,7 +529,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             mode: rc_mode,
         })
     } else {
-        crf.map(|c| RateControlMode::Crf(crf_to_q(c)))
+        crf.map(RateControlMode::Crf)
     };
     if qindex > 0 || rc_mode_sel.is_some() {
         type GopPackets = Vec<(bool, Vec<u8>)>;
