@@ -90,7 +90,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--fast] [--no-lf]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--fast] [--no-lf]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -860,6 +860,47 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             "--fast" => {
                 fast_me = true;
                 i += 1;
+            }
+            "--preset" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --preset".to_owned())?;
+                match val.as_str() {
+                    "draft" => {
+                        fast_me = true;
+                        no_lf = true;
+                        tx_select = false;
+                        tx_32x32 = false;
+                        intra_modes = false;
+                    }
+                    "fast" => {
+                        fast_me = true;
+                        no_lf = false;
+                        tx_select = false;
+                        tx_32x32 = false;
+                        intra_modes = false;
+                    }
+                    "balanced" => {
+                        fast_me = false;
+                        no_lf = false;
+                        tx_select = false;
+                        tx_32x32 = false;
+                        intra_modes = false;
+                    }
+                    "quality" => {
+                        fast_me = false;
+                        no_lf = false;
+                        tx_select = true;
+                        tx_32x32 = true;
+                        intra_modes = true;
+                    }
+                    other => {
+                        return Err(format!(
+                            "invalid --preset '{other}' (expected draft|fast|balanced|quality)"
+                        ));
+                    }
+                }
+                i += 2;
             }
             "--no-lf" => {
                 no_lf = true;
