@@ -16,10 +16,10 @@ use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, Trac
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
-    crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
-    encode_intra_keyframe_lossy_cfg, mux_webm_vp9, rgba_to_yuva420, BitrateMode, LossyConfig,
-    RateControlMode, RateController, WebmFrame, Yuv420Buf as Vp9Yuv420Buf,
-    Yuv420Frame as Vp9Yuv420Frame,
+    crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs,
+    encode_intra_keyframe, encode_intra_keyframe_lossy_cfg, mux_webm_vp9, rgba_to_yuva420,
+    BitrateMode, LossyConfig, RateControlMode, RateController, WebmFrame,
+    Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -89,7 +89,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -714,6 +714,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut tx_select = false;
     let mut tx_32x32 = false;
     let mut intra_modes = false;
+    let mut multi_ref = false;
     let mut adaptive_split = true;
 
     let mut i = 2;
@@ -806,6 +807,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             }
             "--intra-modes" => {
                 intra_modes = true;
+                i += 1;
+            }
+            "--multi-ref" => {
+                multi_ref = true;
                 i += 1;
             }
             "--adaptive-split" => {
@@ -915,6 +920,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         let mut rc = rc_mode_sel.map(RateController::new);
                         let mut pkts = Vec::with_capacity(g_len);
                         let mut prev_rec: Option<Vp9Yuv420Buf> = None;
+                        let mut golden_rec: Option<Vp9Yuv420Buf> = None;
+                        let mut altref_rec: Option<Vp9Yuv420Buf> = None;
+                        let mut g_slot: u8 = 1;
+                        let mut a_slot: u8 = 2;
                         for li in 0..g_len {
                             let cur_slice = &g_slice[li * frame_bytes..(li + 1) * frame_bytes];
                             let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
@@ -925,6 +934,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                             };
                             let is_key = li == 0;
+                            let update_g = multi_ref && !is_key && li % 12 == 0;
+                            let next_g = if g_slot == 1 { 2 } else { 1 };
                             let q_for_frame = match rc.as_ref() {
                                 Some(controller) => controller.next_q(is_key, width, height),
                                 None => qindex,
@@ -937,6 +948,21 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             let res = if is_key {
                                 encode_intra_keyframe_lossy_cfg(&cur, cfg)
                                     .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
+                            } else if multi_ref {
+                                let prev = prev_rec.as_ref().unwrap().as_frame();
+                                let golden = golden_rec.as_ref().map(|b| b.as_frame());
+                                let altref = altref_rec.as_ref().map(|b| b.as_frame());
+                                let refresh = 0x01u8 | if update_g { 1u8 << next_g } else { 0 };
+                                encode_inter_frame_lossy_refs(
+                                    &cur,
+                                    &prev,
+                                    golden.as_ref(),
+                                    altref.as_ref(),
+                                    [0, g_slot, a_slot],
+                                    refresh,
+                                    cfg,
+                                )
+                                .map_err(|e| format!("VP9 lossy multi-ref encode failed: {e}"))
                             } else {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 encode_inter_frame_lossy_cfg(&cur, &prev, cfg)
@@ -946,6 +972,19 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 Ok((vp9_data, rec)) => {
                                     if let Some(controller) = rc.as_mut() {
                                         controller.update(is_key, vp9_data.len());
+                                    }
+                                    if multi_ref {
+                                        if is_key {
+                                            golden_rec = Some(rec.clone());
+                                            altref_rec = None;
+                                            g_slot = 1;
+                                            a_slot = 2;
+                                        } else if update_g {
+                                            altref_rec = golden_rec.take();
+                                            a_slot = g_slot;
+                                            golden_rec = Some(rec.clone());
+                                            g_slot = next_g;
+                                        }
                                     }
                                     prev_rec = Some(rec);
                                     pkts.push((is_key, vp9_data));
