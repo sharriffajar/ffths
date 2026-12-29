@@ -89,9 +89,9 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr]\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]\n  \
+     \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
         .to_owned()
 }
@@ -361,13 +361,16 @@ fn encode_webm_alpha_bytes(
     rc_mode_sel: Option<RateControlMode>,
     gop: u32,
 ) -> Result<Vec<u8>, String> {
+    if fps == 0 {
+        return Err("fps must be > 0".to_owned());
+    }
     let frame_bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|p| p.checked_mul(4))
         .ok_or_else(|| "RGBA frame size overflow".to_owned())?;
-    if frame_bytes == 0 || raw_rgba.len() % frame_bytes != 0 {
+    if frame_bytes == 0 || raw_rgba.is_empty() || raw_rgba.len() % frame_bytes != 0 {
         return Err(format!(
-            "input length {} is not a multiple of RGBA frame size {frame_bytes}",
+            "input length {} must be a non-zero multiple of RGBA frame size {frame_bytes}",
             raw_rgba.len()
         ));
     }
@@ -655,6 +658,13 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
         .checked_mul(height as usize)
         .and_then(|p| p.checked_mul(4))
         .ok_or_else(|| "RGBA frame size overflow".to_owned())?;
+    if raw.is_empty() || raw.len() < frame_bytes {
+        return Err(format!(
+            "input '{}' contains 0 complete RGBA frames ({} bytes, need at least {frame_bytes})",
+            input_path.display(),
+            raw.len()
+        ));
+    }
     let frames = raw.len() / frame_bytes;
     let out = encode_webm_alpha_bytes(&raw, width, height, fps, effective_q, rc_mode_sel, gop)?;
     fs::write(output_path, &out)
