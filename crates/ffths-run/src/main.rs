@@ -90,7 +90,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--fast] [--no-lf]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -743,6 +743,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut multi_ref = false;
     let mut altref_lag: usize = 0;
     let mut adaptive_split = true;
+    let mut fast_me = false;
+    let mut no_lf = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -855,6 +857,14 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 adaptive_split = false;
                 i += 1;
             }
+            "--fast" => {
+                fast_me = true;
+                i += 1;
+            }
+            "--no-lf" => {
+                no_lf = true;
+                i += 1;
+            }
             other => {
                 return Err(format!("unknown encode-webm option '{other}'"));
             }
@@ -923,30 +933,64 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     };
     if qindex > 0 || rc_mode_sel.is_some() {
         type GopPackets = Vec<(bool, Vec<u8>)>;
+        use std::io::Seek;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
         let gop_bytes = (frame_bytes as u64).saturating_mul(VP9_GOP as u64);
         let max_budget = available_gop_budget_bytes();
+        let num_gops = total_frames.div_ceil(VP9_GOP);
         let gop_workers = max_budget
             .checked_div(gop_bytes)
             .unwrap_or(1)
-            .clamp(1, cores as u64) as usize;
-        let mut wave_buf = vec![0u8; frame_bytes * (VP9_GOP * gop_workers).min(total_frames)];
-        while idx < total_frames {
-            let wave_frames = (VP9_GOP * gop_workers).min(total_frames - idx);
-            let wave_bytes = wave_frames * frame_bytes;
-            reader
-                .read_exact(&mut wave_buf[..wave_bytes])
-                .map_err(|e| format!("failed to read GOP wave at frame {idx}: {e}"))?;
-            let num_gops = wave_frames.div_ceil(VP9_GOP);
-            let mut gop_results: Vec<Result<GopPackets, String>> =
-                (0..num_gops).map(|_| Ok(Vec::new())).collect();
-            let wave_slice = &wave_buf[..wave_bytes];
-            std::thread::scope(|s| {
-                for (g, slot) in gop_results.iter_mut().enumerate() {
-                    let g_start = g * VP9_GOP;
-                    let g_end = (g_start + VP9_GOP).min(wave_frames);
-                    let g_slice = &wave_slice[g_start * frame_bytes..g_end * frame_bytes];
-                    s.spawn(move || {
+            .clamp(1, cores as u64)
+            .min(num_gops as u64) as usize;
+        let next_gop = AtomicUsize::new(0);
+        let mut gop_results: Vec<Option<Result<GopPackets, String>>> =
+            (0..num_gops).map(|_| None).collect();
+        let results_mutex = Mutex::new(&mut gop_results);
+        std::thread::scope(|s| {
+            for _ in 0..gop_workers {
+                let next_gop = &next_gop;
+                let results_mutex = &results_mutex;
+                s.spawn(move || {
+                    let mut worker_reader = match fs::File::open(input_path) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            let mut guard = results_mutex.lock().unwrap();
+                            for slot in guard.iter_mut() {
+                                if slot.is_none() {
+                                    *slot = Some(Err(format!(
+                                        "failed to open '{}': {e}",
+                                        input_path.display()
+                                    )));
+                                    break;
+                                }
+                            }
+                            return;
+                        }
+                    };
+                    let mut gop_buf = vec![0u8; frame_bytes * VP9_GOP];
+                    loop {
+                        let g = next_gop.fetch_add(1, Ordering::Relaxed);
+                        if g >= num_gops {
+                            break;
+                        }
+                        let g_start = g * VP9_GOP;
+                        let g_end = (g_start + VP9_GOP).min(total_frames);
                         let g_len = g_end - g_start;
+                        let read_bytes = g_len * frame_bytes;
+                        let byte_off = (g_start * frame_bytes) as u64;
+                        if let Err(e) = worker_reader
+                            .seek(std::io::SeekFrom::Start(byte_off))
+                            .and_then(|_| worker_reader.read_exact(&mut gop_buf[..read_bytes]))
+                        {
+                            results_mutex.lock().unwrap()[g] =
+                                Some(Err(format!("failed to read GOP at frame {g_start}: {e}")));
+                            return;
+                        }
+                        let g_slice = &gop_buf[..read_bytes];
+                        let mut gop_res: Result<GopPackets, String> = Ok(Vec::new());
+                        let slot = &mut gop_res;
                         // Each GOP runs independently in parallel, so each gets
                         // its own controller seeded from the global RC mode.
                         // Per-GOP independence means bitrate convergence is
@@ -959,6 +1003,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         let mut altref_target: Option<usize> = None;
                         let mut g_slot: u8 = 1;
                         let mut a_slot: u8 = 2;
+                        let mut aborted = false;
                         for li in 0..g_len {
                             let is_key = li == 0;
                             if altref_lag > 0 && !is_key && altref_target == Some(li) {
@@ -968,7 +1013,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                     Ok(p) => p,
                                     Err(e) => {
                                         *slot = Err(format!("show_existing_frame failed: {e}"));
-                                        return;
+                                        aborted = true;
+                                        break;
                                     }
                                 };
                                 if let Some(controller) = rc.as_mut() {
@@ -984,7 +1030,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 Ok(f) => f,
                                 Err(e) => {
                                     *slot = Err(format!("invalid YUV420P frame: {e}"));
-                                    return;
+                                    aborted = true;
+                                    break;
                                 }
                             };
                             let q_for_frame = match rc.as_ref() {
@@ -996,6 +1043,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             cfg.tx_32x32 = tx_32x32;
                             cfg.intra_modes = intra_modes;
                             cfg.adaptive_split = adaptive_split;
+                            cfg.fast_me = fast_me;
+                            if no_lf {
+                                cfg.loop_filter_level = 0;
+                            }
 
                             // Lookahead hidden ALTREF (slot 2) packed into a WebM-safe superframe
                             // with the current visible frame. Slot 1 stays pinned to the keyframe.
@@ -1014,7 +1065,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                         Err(e) => {
                                             *slot =
                                                 Err(format!("invalid altref YUV420P frame: {e}"));
-                                            return;
+                                            aborted = true;
+                                            break;
                                         }
                                     };
                                 let mut alt_cfg = cfg;
@@ -1040,7 +1092,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                     }
                                     Err(e) => {
                                         *slot = Err(format!("hidden ALTREF encode failed: {e}"));
-                                        return;
+                                        aborted = true;
+                                        break;
                                     }
                                 }
                             }
@@ -1121,7 +1174,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                                 *slot = Err(format!(
                                                     "VP9 superframe build failed: {e}"
                                                 ));
-                                                return;
+                                                aborted = true;
+                                                break;
                                             }
                                         }
                                     } else {
@@ -1131,34 +1185,43 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                                 Err(e) => {
                                     *slot = Err(e);
-                                    return;
+                                    aborted = true;
+                                    break;
                                 }
                             }
                         }
-                        *slot = Ok(pkts);
-                    });
-                }
-            });
-            for gop_res in gop_results {
-                for (is_key, vp9_data) in gop_res? {
-                    let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
-                    let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
-                    let duration_ns = (next_pts_ns - pts_ns) as u64;
-                    muxer
-                        .add_packet(Packet {
-                            track_number: 1,
-                            timestamp_ns: pts_ns,
-                            relative_timestamp: 0,
-                            duration_ns: Some(duration_ns),
-                            is_keyframe: is_key,
-                            is_discardable: false,
-                            is_invisible: false,
-                            lacing: Lacing::None,
-                            data: vp9_data,
-                        })
-                        .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
-                    idx += 1;
-                }
+                        if !aborted {
+                            *slot = Ok(pkts);
+                        }
+                        let is_err = slot.is_err();
+                        results_mutex.lock().unwrap()[g] = Some(gop_res);
+                        if is_err {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        for gop_res in gop_results {
+            let pkts = gop_res.unwrap_or_else(|| Err("internal error: missing GOP result".to_owned()))?;
+            for (is_key, vp9_data) in pkts {
+                let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
+                let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
+                let duration_ns = (next_pts_ns - pts_ns) as u64;
+                muxer
+                    .add_packet(Packet {
+                        track_number: 1,
+                        timestamp_ns: pts_ns,
+                        relative_timestamp: 0,
+                        duration_ns: Some(duration_ns),
+                        is_keyframe: is_key,
+                        is_discardable: false,
+                        is_invisible: false,
+                        lacing: Lacing::None,
+                        data: vp9_data,
+                    })
+                    .map_err(|e| format!("webm add_packet failed on frame {idx}: {e:?}"))?;
+                idx += 1;
             }
         }
     } else {
