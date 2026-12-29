@@ -16,9 +16,9 @@ use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, Trac
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
-    encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
-    encode_intra_keyframe_lossy_cfg, LossyConfig, Yuv420Buf as Vp9Yuv420Buf,
-    Yuv420Frame as Vp9Yuv420Frame,
+    crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
+    encode_intra_keyframe_lossy_cfg, BitrateMode, LossyConfig, RateControlMode, RateController,
+    Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -87,6 +87,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr]\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
         .to_owned()
 }
@@ -361,6 +362,9 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut height: Option<u32> = None;
     let mut fps: u32 = 30;
     let mut qindex: u8 = 0;
+    let mut crf: Option<u8> = None;
+    let mut bitrate_kbps: Option<u32> = None;
+    let mut rc_mode = BitrateMode::Vbr;
     let mut tx_select = false;
     let mut intra_modes = false;
     let mut adaptive_split = true;
@@ -404,6 +408,45 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 qindex = val
                     .parse()
                     .map_err(|_| format!("invalid --qindex value '{val}' (expected 0..=255)"))?;
+                i += 2;
+            }
+            "--crf" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --crf".to_owned())?;
+                let v: u8 = val
+                    .parse()
+                    .map_err(|_| format!("invalid --crf value '{val}' (expected 0..=63)"))?;
+                if v > 63 {
+                    return Err(format!("invalid --crf value '{val}' (expected 0..=63)"));
+                }
+                crf = Some(v);
+                i += 2;
+            }
+            "--bitrate" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --bitrate".to_owned())?;
+                let v: u32 = val
+                    .parse()
+                    .map_err(|_| format!("invalid --bitrate value '{val}' (expected kbps > 0)"))?;
+                if v == 0 {
+                    return Err(format!(
+                        "invalid --bitrate value '{val}' (expected kbps > 0)"
+                    ));
+                }
+                bitrate_kbps = Some(v);
+                i += 2;
+            }
+            "--rc-mode" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --rc-mode".to_owned())?;
+                rc_mode = match val.as_str() {
+                    "cbr" => BitrateMode::Cbr,
+                    "vbr" => BitrateMode::Vbr,
+                    other => return Err(format!("invalid --rc-mode '{other}' (expected cbr|vbr)")),
+                };
                 i += 2;
             }
             "--tx-select" => {
@@ -476,7 +519,19 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         .clamp(1, 12);
     const VP9_GOP: usize = 60;
     let mut idx = 0usize;
-    if qindex > 0 {
+    // Rate control selection: --bitrate wins over --crf wins over --qindex.
+    // With none given, the historic --qindex 0 lossless-ish path runs unchanged.
+    let rc_mode_sel: Option<RateControlMode> = if let Some(kbps) = bitrate_kbps {
+        Some(RateControlMode::TargetBitrate {
+            bitrate_kbps: kbps,
+            fps_num: fps,
+            fps_den: 1,
+            mode: rc_mode,
+        })
+    } else {
+        crf.map(|c| RateControlMode::Crf(crf_to_q(c)))
+    };
+    if qindex > 0 || rc_mode_sel.is_some() {
         type GopPackets = Vec<(bool, Vec<u8>)>;
         let gop_bytes = frame_bytes.saturating_mul(VP9_GOP);
         let max_budget = 1024usize * 1024 * 1024;
@@ -502,6 +557,11 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     let g_slice = &wave_slice[g_start * frame_bytes..g_end * frame_bytes];
                     s.spawn(move || {
                         let g_len = g_end - g_start;
+                        // Each GOP runs independently in parallel, so each gets
+                        // its own controller seeded from the global RC mode.
+                        // Per-GOP independence means bitrate convergence is
+                        // per GOP, not global across the whole stream.
+                        let mut rc = rc_mode_sel.map(RateController::new);
                         let mut pkts = Vec::with_capacity(g_len);
                         let mut prev_rec: Option<Vp9Yuv420Buf> = None;
                         for li in 0..g_len {
@@ -514,7 +574,11 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                             };
                             let is_key = li == 0;
-                            let mut cfg = LossyConfig::new(qindex);
+                            let q_for_frame = match rc.as_ref() {
+                                Some(controller) => controller.next_q(is_key, width, height),
+                                None => qindex,
+                            };
+                            let mut cfg = LossyConfig::new(q_for_frame);
                             cfg.tx_select = tx_select;
                             cfg.intra_modes = intra_modes;
                             cfg.adaptive_split = adaptive_split;
@@ -528,6 +592,9 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             };
                             match res {
                                 Ok((vp9_data, rec)) => {
+                                    if let Some(controller) = rc.as_mut() {
+                                        controller.update(is_key, vp9_data.len());
+                                    }
                                     prev_rec = Some(rec);
                                     pkts.push((is_key, vp9_data));
                                 }
