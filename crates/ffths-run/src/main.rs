@@ -874,7 +874,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
-                        kf_boost = 0;
+                        kf_boost = 28;
                     }
                     "fast" => {
                         fast_me = true;
@@ -882,7 +882,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
-                        kf_boost = 0;
+                        kf_boost = 28;
                     }
                     "balanced" => {
                         fast_me = false;
