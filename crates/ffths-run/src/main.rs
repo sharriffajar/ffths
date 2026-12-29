@@ -16,9 +16,9 @@ use mkvrs_core::{demux, DocType, Lacing, Muxer, MuxerConfig, Packet, Track, Trac
 use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
-    encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
+    crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
     encode_intra_keyframe_lossy_cfg, BitrateMode, LossyConfig, RateControlMode, RateController,
-    Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+    WebmAlphaEncoder, Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -71,6 +71,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         "remux-mkv" => cmd_remux_mkv(&args[1..]),
         "audio-dsp" => cmd_audio_dsp(&args[1..]),
         "encode-webm" => cmd_encode_webm(&args[1..]),
+        "encode-webm-alpha" => cmd_encode_webm_alpha(&args[1..]),
         "encode-h264" => cmd_encode_h264(&args[1..]),
         "-h" | "--help" | "help" => {
             let mut out = io::stdout().lock();
@@ -88,6 +89,7 @@ fn usage() -> String {
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr]\n  \
+     ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255 | --crf 0..63] [--gop 60]\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
         .to_owned()
 }
@@ -346,6 +348,153 @@ fn encode_webm_bytes(raw_yuv: &[u8], width: u32, height: u32, fps: u32) -> Resul
     muxer
         .finish()
         .map_err(|e| format!("webm mux finish failed: {e:?}"))
+}
+
+fn encode_webm_alpha_bytes(
+    raw_rgba: &[u8],
+    width: u32,
+    height: u32,
+    fps: u32,
+    q_idx: u8,
+    gop: u32,
+) -> Result<Vec<u8>, String> {
+    let frame_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| "RGBA frame size overflow".to_owned())?;
+    if frame_bytes == 0 || raw_rgba.len() % frame_bytes != 0 {
+        return Err(format!(
+            "input length {} is not a multiple of RGBA frame size {frame_bytes}",
+            raw_rgba.len()
+        ));
+    }
+    let mut enc = WebmAlphaEncoder::new(width, height, fps, 1, q_idx, true)
+        .map_err(|e| format!("failed to create WebM alpha encoder: {e}"))?;
+    enc.set_gop_size(gop);
+    for (idx, chunk) in raw_rgba.chunks_exact(frame_bytes).enumerate() {
+        enc.push_rgba(chunk, idx == 0)
+            .map_err(|e| format!("WebM alpha encode failed at frame {idx}: {e}"))?;
+    }
+    enc.finish()
+        .map_err(|e| format!("WebM alpha mux failed: {e}"))
+}
+
+fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err(
+            "usage: ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255 | --crf 0..63] [--gop 60]"
+                .to_owned(),
+        );
+    }
+
+    let input_path = Path::new(&args[0]);
+    let output_path = Path::new(&args[1]);
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut fps: u32 = 30;
+    let mut qindex: u8 = 64;
+    let mut crf: Option<u8> = None;
+    let mut gop: u32 = 60;
+
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--width" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --width".to_owned())?;
+                width = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --width value '{val}'"))?,
+                );
+                i += 2;
+            }
+            "--height" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --height".to_owned())?;
+                height = Some(
+                    val.parse()
+                        .map_err(|_| format!("invalid --height value '{val}'"))?,
+                );
+                i += 2;
+            }
+            "--fps" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --fps".to_owned())?;
+                fps = val
+                    .parse()
+                    .map_err(|_| format!("invalid --fps value '{val}'"))?;
+                i += 2;
+            }
+            "--qindex" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --qindex".to_owned())?;
+                qindex = val
+                    .parse()
+                    .map_err(|_| format!("invalid --qindex value '{val}' (expected 0..=255)"))?;
+                i += 2;
+            }
+            "--crf" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --crf".to_owned())?;
+                let v: u8 = val
+                    .parse()
+                    .map_err(|_| format!("invalid --crf value '{val}' (expected 0..=63)"))?;
+                if v > 63 {
+                    return Err(format!("invalid --crf value '{val}' (expected 0..=63)"));
+                }
+                crf = Some(v);
+                i += 2;
+            }
+            "--gop" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --gop".to_owned())?;
+                gop = val
+                    .parse()
+                    .map_err(|_| format!("invalid --gop value '{val}' (expected >= 1)"))?;
+                if gop == 0 {
+                    return Err("invalid --gop value '0' (expected >= 1)".to_owned());
+                }
+                i += 2;
+            }
+            other => return Err(format!("unknown encode-webm-alpha option '{other}'")),
+        }
+    }
+
+    let width = width.ok_or_else(|| "encode-webm-alpha requires --width W".to_owned())?;
+    let height = height.ok_or_else(|| "encode-webm-alpha requires --height H".to_owned())?;
+    if width == 0 || height == 0 || fps == 0 {
+        return Err("width, height, and fps must be > 0".to_owned());
+    }
+    let effective_q = crf.map(crf_to_q).unwrap_or(qindex);
+    let raw = fs::read(input_path)
+        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
+    let frame_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| "RGBA frame size overflow".to_owned())?;
+    let frames = raw.len() / frame_bytes;
+    let out = encode_webm_alpha_bytes(&raw, width, height, fps, effective_q, gop)?;
+    fs::write(output_path, &out)
+        .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
+    let mode = if effective_q == 0 {
+        "lossless"
+    } else {
+        "lossy"
+    };
+    let mut stdout = io::stdout().lock();
+    let _ = writeln!(
+        stdout,
+        "encoded {frames} RGBA VP9+Alpha frames ({width}x{height}@{fps}fps, {mode} q={effective_q}) -> {} ({} bytes)",
+        output_path.display(),
+        out.len()
+    );
+    Ok(())
 }
 
 fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
@@ -1288,6 +1437,35 @@ mod tests {
         assert_eq!(parsed.tracks[0].codec_id, "V_VP9");
         assert_eq!(parsed.packets.len(), 2);
         assert!(parsed.packets.iter().all(|p| p.is_keyframe));
+    }
+
+    #[test]
+    fn encode_webm_alpha_roundtrip_demux() {
+        let w = 16u32;
+        let h = 16u32;
+        let frame_len = (w * h * 4) as usize;
+        let mut raw = vec![0u8; frame_len * 2];
+        for f in 0..2usize {
+            for r in 0..h as usize {
+                for c in 0..w as usize {
+                    let i = f * frame_len + (r * w as usize + c) * 4;
+                    if c < 8 {
+                        raw[i] = 220;
+                        raw[i + 1] = 60;
+                        raw[i + 2] = 40;
+                        raw[i + 3] = 255;
+                    } else {
+                        raw[i + 3] = 0;
+                    }
+                }
+            }
+        }
+        let webm = encode_webm_alpha_bytes(&raw, w, h, 30, 64, 60).unwrap();
+        let parsed = demux(&webm).unwrap();
+        assert_eq!(parsed.header.doc_type, DocType::WebM);
+        assert_eq!(parsed.tracks.len(), 1);
+        assert_eq!(parsed.tracks[0].codec_id, "V_VP9");
+        assert_eq!(parsed.packets.len(), 2);
     }
 
     #[cfg(feature = "h264")]
