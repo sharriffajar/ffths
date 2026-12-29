@@ -17,8 +17,9 @@ use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
     crf_to_q, encode_inter_frame, encode_inter_frame_lossy_cfg, encode_intra_keyframe,
-    encode_intra_keyframe_lossy_cfg, BitrateMode, LossyConfig, RateControlMode, RateController,
-    WebmAlphaEncoder, Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+    encode_intra_keyframe_lossy_cfg, mux_webm_vp9, rgba_to_yuva420, BitrateMode, LossyConfig,
+    RateControlMode, RateController, WebmFrame, Yuv420Buf as Vp9Yuv420Buf,
+    Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -89,7 +90,8 @@ fn usage() -> String {
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr]\n  \
-     ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255 | --crf 0..63] [--gop 60]\n  \
+     ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
+     \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
         .to_owned()
 }
@@ -356,6 +358,7 @@ fn encode_webm_alpha_bytes(
     height: u32,
     fps: u32,
     q_idx: u8,
+    rc_mode_sel: Option<RateControlMode>,
     gop: u32,
 ) -> Result<Vec<u8>, String> {
     let frame_bytes = (width as usize)
@@ -368,21 +371,153 @@ fn encode_webm_alpha_bytes(
             raw_rgba.len()
         ));
     }
-    let mut enc = WebmAlphaEncoder::new(width, height, fps, 1, q_idx, true)
-        .map_err(|e| format!("failed to create WebM alpha encoder: {e}"))?;
-    enc.set_gop_size(gop);
-    for (idx, chunk) in raw_rgba.chunks_exact(frame_bytes).enumerate() {
-        enc.push_rgba(chunk, idx == 0)
-            .map_err(|e| format!("WebM alpha encode failed at frame {idx}: {e}"))?;
+    let total_frames = raw_rgba.len() / frame_bytes;
+    let gop_size = gop.max(1) as usize;
+    let num_gops = total_frames.div_ceil(gop_size);
+    let mut gop_results: Vec<Result<Vec<WebmFrame>, String>> =
+        (0..num_gops).map(|_| Ok(Vec::new())).collect();
+
+    std::thread::scope(|s| {
+        for (g, slot) in gop_results.iter_mut().enumerate() {
+            let start_f = g * gop_size;
+            let end_f = (start_f + gop_size).min(total_frames);
+            let slice = &raw_rgba[start_f * frame_bytes..end_f * frame_bytes];
+            s.spawn(move || {
+                let mut rc = rc_mode_sel.map(RateController::new);
+                let mut prev_color: Option<Vp9Yuv420Buf> = None;
+                let mut prev_alpha: Option<Vp9Yuv420Buf> = None;
+                let mut out_frames = Vec::with_capacity(end_f - start_f);
+                for li in 0..(end_f - start_f) {
+                    let chunk = &slice[li * frame_bytes..(li + 1) * frame_bytes];
+                    let (color_buf, alpha_buf) = match rgba_to_yuva420(chunk, width, height) {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            *slot = Err(format!(
+                                "RGBA->YUVA420 failed at frame {}: {e}",
+                                start_f + li
+                            ));
+                            return;
+                        }
+                    };
+                    let is_key = li == 0;
+                    let q_for_frame = match rc.as_ref() {
+                        Some(controller) => controller.next_q(is_key, width, height),
+                        None => q_idx,
+                    };
+                    let (color_pkt, color_rec) = if q_for_frame == 0 {
+                        let res = if is_key {
+                            encode_intra_keyframe(&color_buf.as_frame())
+                        } else {
+                            encode_inter_frame(
+                                &color_buf.as_frame(),
+                                &prev_color.as_ref().expect("prev_color").as_frame(),
+                            )
+                        };
+                        match res {
+                            Ok(pkt) => (pkt, color_buf),
+                            Err(e) => {
+                                *slot = Err(format!(
+                                    "color encode failed at frame {}: {e}",
+                                    start_f + li
+                                ));
+                                return;
+                            }
+                        }
+                    } else {
+                        let cfg = LossyConfig::new(q_for_frame);
+                        let res = if is_key {
+                            encode_intra_keyframe_lossy_cfg(&color_buf.as_frame(), cfg)
+                        } else {
+                            encode_inter_frame_lossy_cfg(
+                                &color_buf.as_frame(),
+                                &prev_color.as_ref().expect("prev_color").as_frame(),
+                                cfg,
+                            )
+                        };
+                        match res {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                *slot = Err(format!(
+                                    "color encode failed at frame {}: {e}",
+                                    start_f + li
+                                ));
+                                return;
+                            }
+                        }
+                    };
+                    prev_color = Some(color_rec);
+
+                    let (alpha_pkt, alpha_rec) = if q_for_frame == 0 {
+                        let res = if is_key {
+                            encode_intra_keyframe(&alpha_buf.as_frame())
+                        } else {
+                            encode_inter_frame(
+                                &alpha_buf.as_frame(),
+                                &prev_alpha.as_ref().expect("prev_alpha").as_frame(),
+                            )
+                        };
+                        match res {
+                            Ok(pkt) => (pkt, alpha_buf),
+                            Err(e) => {
+                                *slot = Err(format!(
+                                    "alpha encode failed at frame {}: {e}",
+                                    start_f + li
+                                ));
+                                return;
+                            }
+                        }
+                    } else {
+                        let cfg = LossyConfig::new(q_for_frame);
+                        let res = if is_key {
+                            encode_intra_keyframe_lossy_cfg(&alpha_buf.as_frame(), cfg)
+                        } else {
+                            encode_inter_frame_lossy_cfg(
+                                &alpha_buf.as_frame(),
+                                &prev_alpha.as_ref().expect("prev_alpha").as_frame(),
+                                cfg,
+                            )
+                        };
+                        match res {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                *slot = Err(format!(
+                                    "alpha encode failed at frame {}: {e}",
+                                    start_f + li
+                                ));
+                                return;
+                            }
+                        }
+                    };
+                    prev_alpha = Some(alpha_rec);
+
+                    if let Some(controller) = rc.as_mut() {
+                        controller.update(is_key, color_pkt.len() + alpha_pkt.len());
+                    }
+                    let ts_ms = ((start_f + li) as u64 * 1000) / u64::from(fps);
+                    out_frames.push(WebmFrame {
+                        timestamp_ms: ts_ms,
+                        is_keyframe: is_key,
+                        color: color_pkt,
+                        alpha: Some(alpha_pkt),
+                    });
+                }
+                *slot = Ok(out_frames);
+            });
+        }
+    });
+
+    let mut all_frames = Vec::with_capacity(total_frames);
+    for res in gop_results {
+        all_frames.extend(res?);
     }
-    enc.finish()
+    mux_webm_vp9(width, height, fps, 1, true, &all_frames)
         .map_err(|e| format!("WebM alpha mux failed: {e}"))
 }
 
 fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err(
-            "usage: ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255 | --crf 0..63] [--gop 60]"
+            "usage: ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255] [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]"
                 .to_owned(),
         );
     }
@@ -394,6 +529,8 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
     let mut fps: u32 = 30;
     let mut qindex: u8 = 64;
     let mut crf: Option<u8> = None;
+    let mut bitrate_kbps: Option<u32> = None;
+    let mut rc_mode = BitrateMode::Vbr;
     let mut gop: u32 = 60;
 
     let mut i = 2;
@@ -450,6 +587,36 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
                 crf = Some(v);
                 i += 2;
             }
+            "--bitrate" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --bitrate".to_owned())?;
+                let v: u32 = val
+                    .parse()
+                    .map_err(|_| format!("invalid --bitrate value '{val}' (expected kbps > 0)"))?;
+                if v == 0 {
+                    return Err(format!(
+                        "invalid --bitrate value '{val}' (expected kbps > 0)"
+                    ));
+                }
+                bitrate_kbps = Some(v);
+                i += 2;
+            }
+            "--rc-mode" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --rc-mode".to_owned())?;
+                rc_mode = match val.as_str() {
+                    "cbr" => BitrateMode::Cbr,
+                    "vbr" => BitrateMode::Vbr,
+                    other => {
+                        return Err(format!(
+                            "invalid --rc-mode value '{other}' (expected cbr|vbr)"
+                        ));
+                    }
+                };
+                i += 2;
+            }
             "--gop" => {
                 let val = args
                     .get(i + 1)
@@ -471,6 +638,16 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
     if width == 0 || height == 0 || fps == 0 {
         return Err("width, height, and fps must be > 0".to_owned());
     }
+    let rc_mode_sel: Option<RateControlMode> = if let Some(kbps) = bitrate_kbps {
+        Some(RateControlMode::TargetBitrate {
+            bitrate_kbps: kbps,
+            fps_num: fps,
+            fps_den: 1,
+            mode: rc_mode,
+        })
+    } else {
+        crf.map(RateControlMode::Crf)
+    };
     let effective_q = crf.map(crf_to_q).unwrap_or(qindex);
     let raw = fs::read(input_path)
         .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
@@ -479,18 +656,28 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
         .and_then(|p| p.checked_mul(4))
         .ok_or_else(|| "RGBA frame size overflow".to_owned())?;
     let frames = raw.len() / frame_bytes;
-    let out = encode_webm_alpha_bytes(&raw, width, height, fps, effective_q, gop)?;
+    let out = encode_webm_alpha_bytes(&raw, width, height, fps, effective_q, rc_mode_sel, gop)?;
     fs::write(output_path, &out)
         .map_err(|e| format!("failed to write '{}': {e}", output_path.display()))?;
-    let mode = if effective_q == 0 {
-        "lossless"
-    } else {
-        "lossy"
+    let mode_label = match rc_mode_sel {
+        Some(RateControlMode::TargetBitrate {
+            bitrate_kbps: kbps,
+            mode: BitrateMode::Cbr,
+            ..
+        }) => format!("CBR {kbps} kbps"),
+        Some(RateControlMode::TargetBitrate {
+            bitrate_kbps: kbps,
+            mode: BitrateMode::Vbr,
+            ..
+        }) => format!("VBR {kbps} kbps"),
+        Some(RateControlMode::Crf(c)) => format!("CRF {c} (q={effective_q})"),
+        _ if effective_q == 0 => "lossless".to_owned(),
+        _ => format!("lossy q={effective_q}"),
     };
     let mut stdout = io::stdout().lock();
     let _ = writeln!(
         stdout,
-        "encoded {frames} RGBA VP9+Alpha frames ({width}x{height}@{fps}fps, {mode} q={effective_q}) -> {} ({} bytes)",
+        "encoded {frames} RGBA VP9+Alpha frames ({width}x{height}@{fps}fps, {mode_label}, gop={gop}) -> {} ({} bytes)",
         output_path.display(),
         out.len()
     );
@@ -1460,7 +1647,7 @@ mod tests {
                 }
             }
         }
-        let webm = encode_webm_alpha_bytes(&raw, w, h, 30, 64, 60).unwrap();
+        let webm = encode_webm_alpha_bytes(&raw, w, h, 30, 64, None, 60).unwrap();
         let parsed = demux(&webm).unwrap();
         assert_eq!(parsed.header.doc_type, DocType::WebM);
         assert_eq!(parsed.tracks.len(), 1);
