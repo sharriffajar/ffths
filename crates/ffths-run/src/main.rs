@@ -89,7 +89,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--tx-select] [--tx-32x32] [--intra-modes]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -712,6 +712,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut bitrate_kbps: Option<u32> = None;
     let mut rc_mode = BitrateMode::Vbr;
     let mut tx_select = false;
+    let mut tx_32x32 = false;
     let mut intra_modes = false;
     let mut adaptive_split = true;
 
@@ -797,6 +798,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             }
             "--tx-select" => {
                 tx_select = true;
+                i += 1;
+            }
+            "--tx-32x32" => {
+                tx_32x32 = true;
                 i += 1;
             }
             "--intra-modes" => {
@@ -926,6 +931,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             };
                             let mut cfg = LossyConfig::new(q_for_frame);
                             cfg.tx_select = tx_select;
+                            cfg.tx_32x32 = tx_32x32;
                             cfg.intra_modes = intra_modes;
                             cfg.adaptive_split = adaptive_split;
                             let res = if is_key {
