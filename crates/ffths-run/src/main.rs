@@ -1307,12 +1307,17 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             }
         }
     } else {
-        let mut batch_buf = vec![0u8; frame_bytes * cores.min(total_frames)];
+        let batch_len = frame_bytes
+            .checked_mul(cores.min(total_frames))
+            .ok_or_else(|| "batch buffer size overflow".to_owned())?;
+        let mut batch_buf = vec![0u8; batch_len];
         let mut prev_buf = vec![0u8; frame_bytes];
         let mut has_prev = false;
         while idx < total_frames {
             let count = cores.min(total_frames - idx);
-            let bytes = count * frame_bytes;
+            let bytes = count
+                .checked_mul(frame_bytes)
+                .ok_or_else(|| "frame batch byte count overflow".to_owned())?;
             reader
                 .read_exact(&mut batch_buf[..bytes])
                 .map_err(|e| format!("failed to read frame batch at {idx}: {e}"))?;
