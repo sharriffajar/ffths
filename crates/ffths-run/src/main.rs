@@ -1024,24 +1024,23 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         let mut gop_results: Vec<Option<Result<GopPackets, String>>> =
             (0..num_gops).map(|_| None).collect();
         let results_mutex = Mutex::new(&mut gop_results);
+        let worker_error: Mutex<Option<String>> = Mutex::new(None);
         std::thread::scope(|s| {
             for _ in 0..gop_workers {
                 let next_gop = &next_gop;
                 let results_mutex = &results_mutex;
+                let worker_error = &worker_error;
                 s.spawn(move || {
                     let mut worker_reader = match fs::File::open(input_path) {
                         Ok(f) => f,
                         Err(e) => {
-                            let mut guard =
-                                results_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                            for slot in guard.iter_mut() {
-                                if slot.is_none() {
-                                    *slot = Some(Err(format!(
-                                        "failed to open '{}': {e}",
-                                        input_path.display()
-                                    )));
-                                    break;
-                                }
+                            let mut err_guard =
+                                worker_error.lock().unwrap_or_else(|e| e.into_inner());
+                            if err_guard.is_none() {
+                                *err_guard = Some(format!(
+                                    "failed to open '{}': {e}",
+                                    input_path.display()
+                                ));
                             }
                             return;
                         }
@@ -1049,13 +1048,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     let gop_buf_len = match frame_bytes.checked_mul(VP9_GOP) {
                         Some(n) => n,
                         None => {
-                            let mut guard =
-                                results_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                            for slot in guard.iter_mut() {
-                                if slot.is_none() {
-                                    *slot = Some(Err("GOP buffer size overflow".to_owned()));
-                                    break;
-                                }
+                            let mut err_guard =
+                                worker_error.lock().unwrap_or_else(|e| e.into_inner());
+                            if err_guard.is_none() {
+                                *err_guard = Some("GOP buffer size overflow".to_owned());
                             }
                             return;
                         }
@@ -1308,6 +1304,9 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 });
             }
         });
+        if let Some(err) = worker_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
+        }
         for gop_res in gop_results {
             let pkts = gop_res.unwrap_or_else(|| Err("internal error: missing GOP result".to_owned()))?;
             for (is_key, vp9_data) in pkts {
