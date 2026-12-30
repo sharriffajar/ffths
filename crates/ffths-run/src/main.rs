@@ -925,7 +925,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
-                        kf_boost = 48;
+                        kf_boost = 0;
                     }
                     other => {
                         return Err(format!(
