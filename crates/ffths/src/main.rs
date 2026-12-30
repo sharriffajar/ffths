@@ -196,8 +196,12 @@ fn run() -> Result<i32, String> {
                 );
             }
             let val = preload.as_env_value();
+            if val.contains('\0') || val.contains('\n') || val.contains('\r') {
+                return Err("LD_PRELOAD path contains forbidden control character".into());
+            }
             if opts.shell_export {
-                println!("export LD_PRELOAD=\"{val}\"");
+                let escaped = val.replace('\'', "'\\''");
+                println!("export LD_PRELOAD='{escaped}'");
             } else {
                 println!("LD_PRELOAD={val}");
             }
@@ -252,6 +256,12 @@ fn run() -> Result<i32, String> {
             }
             let report = scan_hull(&opts.root_dir, &opts.dist_dir);
             let preload = compose_ld_preload(&report, opts.only.as_deref(), false);
+            if !preload.missing.is_empty() {
+                eprintln!(
+                    "ffths: warning: missing requested planks: {}",
+                    preload.missing.join(", ")
+                );
+            }
             let preload_val = preload.as_env_value();
             let audit = audit_ffmpeg_args(&opts.ffmpeg_args);
 

@@ -261,6 +261,13 @@ fn inspect_filtergraph(flag: &str, graph: &str, push: &mut impl FnMut(&str, &str
             );
         } else if name_raw.eq_ignore_ascii_case("minterpolate") {
             push("optflowrs", flag, name_raw, "optical flow interpolation");
+        } else if name_raw.eq_ignore_ascii_case("lut3d") {
+            push("lut3drs", flag, name_raw, "3D LUT color grading");
+        } else if name_raw.eq_ignore_ascii_case("biquad")
+            || name_raw.eq_ignore_ascii_case("acompressor")
+            || name_raw.eq_ignore_ascii_case("afftdn")
+        {
+            push("eqfftrs", flag, name_raw, "audio EQ/dynamics/FFT filter");
         } else if name_raw.eq_ignore_ascii_case("aresample") {
             // Match actual `resampler=soxr` option rather than any substring occurrence.
             let uses_soxr = opts_raw.split(':').any(|kv| match kv.split_once('=') {
@@ -314,6 +321,8 @@ fn inspect_audio_codec(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, 
         }
     } else if v.eq_ignore_ascii_case("libvorbis") || v.eq_ignore_ascii_case("vorbis") {
         push("vorbisac3rs", flag, val, "Vorbis audio encoder");
+    } else if v.eq_ignore_ascii_case("libopus") || v.eq_ignore_ascii_case("opus") {
+        push("opusrs", flag, val, "Opus audio codec");
     } else if v.eq_ignore_ascii_case("libspeex")
         || v.eq_ignore_ascii_case("speex")
         || v.eq_ignore_ascii_case("libopencore_amrnb")
@@ -339,6 +348,8 @@ fn inspect_video_codec(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, 
         push("mezzdecrs", flag, val, "mezzanine video decoder");
     } else if v.eq_ignore_ascii_case("dnxhd") || v.eq_ignore_ascii_case("dnxhr") {
         push("mezzdecrs", flag, val, "DNxHD/DNxHR mezzanine decoder");
+    } else if v.eq_ignore_ascii_case("libvpx-vp9") || v.eq_ignore_ascii_case("vp9") {
+        push("vp9rs", flag, val, "VP9 Profile 0 video encoder");
     } else if contains_ascii_ci(v, "nvenc")
         || contains_ascii_ci(v, "vaapi")
         || contains_ascii_ci(v, "qsv")
@@ -381,6 +392,10 @@ fn inspect_format(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, &str,
         push("lamers", flag, val, "MP3 output format");
     } else if v.eq_ignore_ascii_case("bluray") || v.eq_ignore_ascii_case("dvd") {
         push("opticalrs", flag, val, "optical disc format");
+    } else if v.eq_ignore_ascii_case("matroska") || v.eq_ignore_ascii_case("webm") {
+        push("mkvrs", flag, val, "Matroska / WebM container");
+    } else if v.eq_ignore_ascii_case("mpegts") {
+        push("mpegtsrs", flag, val, "MPEG-TS container");
     }
 }
 
@@ -390,6 +405,12 @@ fn inspect_url(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, &str, &s
         push("srtrs", flag, val, "SRT live transport protocol");
     } else if starts_with_ascii_ci(v, "rist://") {
         push("ristrs", flag, val, "RIST broadcast transport protocol");
+    } else if starts_with_ascii_ci(v, "rtmp://") || starts_with_ascii_ci(v, "rtmps://") {
+        push("rtmprs", flag, val, "RTMP live transport protocol");
+    } else if ends_with_ascii_ci(v, ".mkv") || ends_with_ascii_ci(v, ".webm") {
+        push("mkvrs", flag, val, "Matroska / WebM container input/output");
+    } else if ends_with_ascii_ci(v, ".ts") || ends_with_ascii_ci(v, ".m2ts") {
+        push("mpegtsrs", flag, val, "MPEG-TS container input/output");
     } else if starts_with_ascii_ci(v, "bluray:")
         || starts_with_ascii_ci(v, "dvd:")
         || ends_with_ascii_ci(v, ".iso")

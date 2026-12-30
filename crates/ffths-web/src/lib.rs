@@ -34,13 +34,42 @@ pub extern "C" fn ffths_web_plank_count() -> u32 {
     PLANK_COUNT as u32
 }
 
-/// Returns a bitmask (bit i = 1 if plank i is intercepted by the UTF-8 ffmpeg
+fn split_command_args(cmd: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            Some(_) => cur.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
+/// Returns a 64-bit bitmask (bit i = 1 if plank i is intercepted by the UTF-8 ffmpeg
 /// command string passed in `[ptr..ptr+len]`).
 ///
 /// # Safety
 /// `ptr` must be valid for reads of `len` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn ffths_web_audit_mask(ptr: *const u8, len: usize) -> u32 {
+pub unsafe extern "C" fn ffths_web_audit_mask(ptr: *const u8, len: usize) -> u64 {
     if ptr.is_null() || len == 0 {
         return 0;
     }
@@ -48,25 +77,25 @@ pub unsafe extern "C" fn ffths_web_audit_mask(ptr: *const u8, len: usize) -> u32
     let Ok(cmd) = std::str::from_utf8(bytes) else {
         return 0;
     };
-    let args: Vec<String> = cmd.split_whitespace().map(|s| s.to_string()).collect();
+    let args = split_command_args(cmd);
     let report = audit_ffmpeg_args(&args);
-    let mut mask = 0u32;
+    let mut mask = 0u64;
     for (i, plank) in ALL_PLANKS.iter().enumerate() {
-        if i < 32 && report.has_plank(plank.id) {
-            mask |= 1u32 << i;
+        if i < 64 && report.has_plank(plank.id) {
+            mask |= 1u64 << i;
         }
     }
     mask
 }
 
-/// Given a bitmask of planks switched to Rust, write a JSON summary into `out_ptr`
+/// Given a 64-bit bitmask of planks switched to Rust, write a JSON summary into `out_ptr`
 /// (up to `out_cap` bytes) and return the number of bytes written.
 ///
 /// # Safety
 /// `out_ptr` must be valid for writes of `out_cap` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn ffths_web_score_json(
-    mask: u32,
+    mask: u64,
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> usize {
@@ -75,7 +104,7 @@ pub unsafe extern "C" fn ffths_web_score_json(
     }
     let mut active = Vec::new();
     for (i, plank) in ALL_PLANKS.iter().enumerate() {
-        if i < 32 && (mask & (1u32 << i)) != 0 {
+        if i < 64 && (mask & (1u64 << i)) != 0 {
             active.push(plank);
         }
     }
