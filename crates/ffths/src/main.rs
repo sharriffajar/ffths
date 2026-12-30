@@ -159,6 +159,17 @@ fn print_status(report: &HullReport, c: &Color) {
     }
 }
 
+fn validate_preload_value(preload: &ffths_core::PreloadReport) -> Result<String, String> {
+    if preload.entries.iter().any(|p| p.contains(':')) {
+        return Err("LD_PRELOAD entry path contains ':' delimiter".into());
+    }
+    let val = preload.as_env_value();
+    if val.contains('\0') || val.contains('\n') || val.contains('\r') || val.contains(' ') {
+        return Err("LD_PRELOAD path contains forbidden control character or space".into());
+    }
+    Ok(val)
+}
+
 fn run() -> Result<i32, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = parse_command(&args)?;
@@ -195,13 +206,7 @@ fn run() -> Result<i32, String> {
                     preload.missing.join(", ")
                 );
             }
-            if preload.entries.iter().any(|p| p.contains(':')) {
-                return Err("LD_PRELOAD entry path contains ':' delimiter".into());
-            }
-            let val = preload.as_env_value();
-            if val.contains('\0') || val.contains('\n') || val.contains('\r') || val.contains(' ') {
-                return Err("LD_PRELOAD path contains forbidden control character or space".into());
-            }
+            let val = validate_preload_value(&preload)?;
             if opts.shell_export {
                 let escaped = val.replace('\'', "'\\''");
                 println!("export LD_PRELOAD='{escaped}'");
@@ -265,7 +270,7 @@ fn run() -> Result<i32, String> {
                     preload.missing.join(", ")
                 );
             }
-            let preload_val = preload.as_env_value();
+            let preload_val = validate_preload_value(&preload)?;
             let audit = audit_ffmpeg_args(&opts.ffmpeg_args);
 
             if opts.dry_run {
