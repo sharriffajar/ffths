@@ -127,9 +127,11 @@ pub unsafe extern "C" fn ffths_web_score_json(
     json.push_str("]}");
 
     let bytes = json.as_bytes();
-    let n = bytes.len().min(out_cap);
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, n);
+    if bytes.len() > out_cap {
+        return 0;
     }
-    n
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
+    }
+    bytes.len()
 }

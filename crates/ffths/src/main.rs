@@ -196,8 +196,8 @@ fn run() -> Result<i32, String> {
                 );
             }
             let val = preload.as_env_value();
-            if val.contains('\0') || val.contains('\n') || val.contains('\r') {
-                return Err("LD_PRELOAD path contains forbidden control character".into());
+            if val.contains('\0') || val.contains('\n') || val.contains('\r') || val.contains(' ') {
+                return Err("LD_PRELOAD path contains forbidden control character or space".into());
             }
             if opts.shell_export {
                 let escaped = val.replace('\'', "'\\''");
