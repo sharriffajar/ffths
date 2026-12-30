@@ -7,7 +7,7 @@
 //! avoid false positives and maximize throughput.
 
 use crate::planks::{
-    contains_ascii_ci, ends_with_ascii_ci, find_plank, starts_with_ascii_ci, Plank, ALL_PLANKS,
+    contains_ascii_ci, ends_with_ascii_ci, starts_with_ascii_ci, Plank, ALL_PLANKS,
 };
 
 /// A single interception hit linking an FFmpeg flag/token to a Rust plank.
@@ -100,6 +100,10 @@ pub fn audit_ffmpeg_args(args: &[String]) -> AuditReport {
                 inspect_url(arg, val, &mut push_match);
                 i += 1;
             }
+        } else if is_metadata_or_opaque_value_flag(arg) {
+            if args.get(i + 1).is_some() {
+                i += 1;
+            }
         } else if !arg.starts_with('-') {
             inspect_url("arg", arg, &mut push_match);
         }
@@ -119,7 +123,14 @@ fn find_plank_indexed(id: &str) -> Option<(usize, &'static Plank)> {
         .iter()
         .enumerate()
         .find(|(_, p)| p.id.eq_ignore_ascii_case(id))
-        .or_else(|| find_plank(id).map(|p| (0, p)))
+}
+
+#[inline]
+fn is_metadata_or_opaque_value_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-metadata" | "-title" | "-comment" | "-author" | "-copyright" | "-map_metadata"
+    ) || arg.starts_with("-metadata:")
 }
 
 #[inline]
@@ -150,10 +161,10 @@ fn is_subtitle_codec_flag(arg: &str) -> bool {
         || arg.starts_with("-codec:s:")
 }
 
-/// Split a filtergraph on unquoted `,` and `;` separators (respecting `'...'`,
-/// `"..."`, and backslash escapes), calling `f` for each segment.
-fn for_each_filter_segment(graph: &str, mut f: impl FnMut(&str)) -> usize {
-    let bytes = graph.as_bytes();
+/// Split `s` on unquoted occurrences of `sep` (respecting `'...'`, `"..."`, and
+/// backslash escapes), calling `f` for each segment.
+fn for_each_quoted_sep(s: &str, sep: impl Fn(u8) -> bool, mut f: impl FnMut(&str)) -> usize {
+    let bytes = s.as_bytes();
     let mut start = 0usize;
     let mut in_single = false;
     let mut in_double = false;
@@ -177,17 +188,23 @@ fn for_each_filter_segment(graph: &str, mut f: impl FnMut(&str)) -> usize {
             in_double = !in_double;
             continue;
         }
-        if !in_single && !in_double && (b == b',' || b == b';') {
-            f(&graph[start..i]);
+        if !in_single && !in_double && sep(b) {
+            f(&s[start..i]);
             count += 1;
             start = i + 1;
         }
     }
-    if start <= graph.len() {
-        f(&graph[start..]);
+    if start <= s.len() {
+        f(&s[start..]);
         count += 1;
     }
     count
+}
+
+/// Split a filtergraph on unquoted `,` and `;` separators (respecting `'...'`,
+/// `"..."`, and backslash escapes), calling `f` for each segment.
+fn for_each_filter_segment(graph: &str, f: impl FnMut(&str)) -> usize {
+    for_each_quoted_sep(graph, |b| b == b',' || b == b';', f)
 }
 
 fn has_unquoted_semicolon(graph: &str) -> bool {
@@ -298,14 +315,22 @@ fn inspect_filtergraph(flag: &str, graph: &str, push: &mut impl FnMut(&str, &str
         {
             push("eqfftrs", flag, name_raw, "audio EQ/dynamics/FFT filter");
         } else if name_raw.eq_ignore_ascii_case("aresample") {
-            // Match actual `resampler=soxr` option rather than any substring occurrence.
-            let uses_soxr = opts_raw.split(':').any(|kv| match kv.split_once('=') {
-                Some((k, v)) => {
-                    let v = v.trim().trim_matches('\'').trim_matches('"');
-                    k.trim().eq_ignore_ascii_case("resampler") && v.eq_ignore_ascii_case("soxr")
-                }
-                None => false,
-            });
+            // Match actual `resampler=soxr` option with quote-aware ':' splitting.
+            let mut uses_soxr = false;
+            for_each_quoted_sep(
+                opts_raw,
+                |b| b == b':',
+                |kv| {
+                    if let Some((k, v)) = kv.split_once('=') {
+                        let v = v.trim().trim_matches('\'').trim_matches('"');
+                        if k.trim().eq_ignore_ascii_case("resampler")
+                            && v.eq_ignore_ascii_case("soxr")
+                        {
+                            uses_soxr = true;
+                        }
+                    }
+                },
+            );
             if uses_soxr {
                 push(
                     "soxrrs",
@@ -492,6 +517,21 @@ mod tests {
             .map(|s| (*s).to_owned())
             .collect();
         assert!(audit_ffmpeg_args(&quoted_soxr).has_plank("soxrrs"));
+
+        let quoted_colon_soxr: Vec<String> = [
+            "-af",
+            "aresample=out_chlayout='stereo:downmix':resampler='soxr'",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        assert!(audit_ffmpeg_args(&quoted_colon_soxr).has_plank("soxrrs"));
+
+        let metadata_mkv: Vec<String> = ["-metadata", "title=foo.mkv"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(!audit_ffmpeg_args(&metadata_mkv).has_plank("mkvrs"));
 
         let eq_lut: Vec<String> = ["-vf", "lut3d=file=grade.cube", "-af", "afftdn"]
             .iter()
