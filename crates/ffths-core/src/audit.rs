@@ -190,9 +190,38 @@ fn for_each_filter_segment(graph: &str, mut f: impl FnMut(&str)) -> usize {
     count
 }
 
+fn has_unquoted_semicolon(graph: &str) -> bool {
+    let bytes = graph.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single && !in_double && b == b';' {
+            return true;
+        }
+    }
+    false
+}
+
 fn inspect_filtergraph(flag: &str, graph: &str, push: &mut impl FnMut(&str, &str, &str, &str)) {
     let mut active_stages = 0usize;
-    let has_semicolon = graph.contains(';');
+    let has_semicolon = has_unquoted_semicolon(graph);
 
     for_each_filter_segment(graph, |segment| {
         let mut s = segment.trim();
@@ -272,8 +301,8 @@ fn inspect_filtergraph(flag: &str, graph: &str, push: &mut impl FnMut(&str, &str
             // Match actual `resampler=soxr` option rather than any substring occurrence.
             let uses_soxr = opts_raw.split(':').any(|kv| match kv.split_once('=') {
                 Some((k, v)) => {
-                    k.trim().eq_ignore_ascii_case("resampler")
-                        && v.trim().eq_ignore_ascii_case("soxr")
+                    let v = v.trim().trim_matches('\'').trim_matches('"');
+                    k.trim().eq_ignore_ascii_case("resampler") && v.eq_ignore_ascii_case("soxr")
                 }
                 None => false,
             });
@@ -422,5 +451,54 @@ fn inspect_url(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, &str, &s
         push("subrs", flag, val, "ASS/SSA subtitle file");
     } else if ends_with_ascii_ci(v, ".sofa") {
         push("mysofars", flag, val, "SOFA HRTF dataset");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audits_vp9_opus_mkv_and_streaming_rules() {
+        let args: Vec<String> = [
+            "-i",
+            "in.mkv",
+            "-c:v",
+            "libvpx-vp9",
+            "-c:a",
+            "libopus",
+            "rtmp://live.example.com/app/key",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let report = audit_ffmpeg_args(&args);
+        assert!(report.has_plank("vp9rs"));
+        assert!(report.has_plank("opusrs"));
+        assert!(report.has_plank("mkvrs"));
+        assert!(report.has_plank("rtmprs"));
+    }
+
+    #[test]
+    fn quote_aware_filtergraph_and_soxr() {
+        let quoted_semi: Vec<String> = ["-vf", "drawtext=text='a;b',scale=1280:720"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(!audit_ffmpeg_args(&quoted_semi).has_plank("filterdagrs"));
+
+        let quoted_soxr: Vec<String> = ["-af", "aresample=resampler='soxr'"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(audit_ffmpeg_args(&quoted_soxr).has_plank("soxrrs"));
+
+        let eq_lut: Vec<String> = ["-vf", "lut3d=file=grade.cube", "-af", "afftdn"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let r = audit_ffmpeg_args(&eq_lut);
+        assert!(r.has_plank("lut3drs"));
+        assert!(r.has_plank("eqfftrs"));
     }
 }
