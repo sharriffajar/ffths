@@ -920,6 +920,11 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 kf_boost = val
                     .parse()
                     .map_err(|_| format!("invalid --kf-boost value '{val}' (expected 0..=200)"))?;
+                if kf_boost > 200 {
+                    return Err(format!(
+                        "invalid --kf-boost value '{kf_boost}' (expected 0..=200)"
+                    ));
+                }
                 i += 2;
             }
             "--no-lf" => {
