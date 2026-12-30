@@ -17,10 +17,10 @@ use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
     build_show_existing_frame_packet, build_superframe, crf_to_q, encode_inter_frame,
-    encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs, encode_inter_frame_lossy_refs_show,
-    encode_intra_keyframe, encode_intra_keyframe_lossy_cfg, mux_webm_vp9, rgba_to_yuva420,
-    BitrateMode, LossyConfig, RateControlMode, RateController, WebmFrame,
-    Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+    encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs,
+    encode_inter_frame_lossy_refs_show, encode_intra_keyframe, encode_intra_keyframe_lossy_cfg,
+    mux_webm_vp9, rgba_to_yuva420, BitrateMode, LossyConfig, RateControlMode, RateController,
+    WebmFrame, Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -109,14 +109,29 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Maximum file size loaded wholly into RAM by in-memory subcommands (2 GiB).
+const MAX_INMEM_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn read_file_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    let meta =
+        fs::metadata(path).map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
+    if meta.len() > MAX_INMEM_INPUT_BYTES {
+        return Err(format!(
+            "input '{}' is {} bytes, exceeding in-memory limit of {MAX_INMEM_INPUT_BYTES} bytes",
+            path.display(),
+            meta.len()
+        ));
+    }
+    fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))
+}
+
 fn cmd_remux_mkv(args: &[String]) -> Result<(), String> {
     if args.len() != 2 {
         return Err("usage: ffths-run remux-mkv <input.mkv> <output.mkv>".to_owned());
     }
     let input_path = Path::new(&args[0]);
     let output_path = Path::new(&args[1]);
-    let bytes = fs::read(input_path)
-        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
+    let bytes = read_file_bounded(input_path)?;
     let parsed = demux(&bytes).map_err(|e| format!("mkv demux failed: {e:?}"))?;
 
     let doc_type = match parsed.header.doc_type {
@@ -208,8 +223,7 @@ fn cmd_audio_dsp(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let raw = fs::read(input_path)
-        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
+    let raw = read_file_bounded(input_path)?;
     let mut audio = parse_wav(&raw)?;
 
     if let Some(target_layout) = downmix {
@@ -272,7 +286,7 @@ fn encode_webm_bytes(raw_yuv: &[u8], width: u32, height: u32, fps: u32) -> Resul
         return Err("--fps must be greater than 0".to_owned());
     }
     let (_y_len, _uv_len, frame_bytes) = yuv420p_frame_layout(width, height)?;
-    if raw_yuv.is_empty() || raw_yuv.len() % frame_bytes != 0 {
+    if raw_yuv.is_empty() || !raw_yuv.len().is_multiple_of(frame_bytes) {
         return Err(format!(
             "input YUV420P size ({} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)",
             raw_yuv.len()
@@ -369,7 +383,7 @@ fn encode_webm_alpha_bytes(
         .checked_mul(height as usize)
         .and_then(|p| p.checked_mul(4))
         .ok_or_else(|| "RGBA frame size overflow".to_owned())?;
-    if frame_bytes == 0 || raw_rgba.is_empty() || raw_rgba.len() % frame_bytes != 0 {
+    if frame_bytes == 0 || raw_rgba.is_empty() || !raw_rgba.len().is_multiple_of(frame_bytes) {
         return Err(format!(
             "input length {} must be a non-zero multiple of RGBA frame size {frame_bytes}",
             raw_rgba.len()
@@ -653,8 +667,7 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
         crf.map(RateControlMode::Crf)
     };
     let effective_q = crf.map(crf_to_q).unwrap_or(qindex);
-    let raw = fs::read(input_path)
-        .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
+    let raw = read_file_bounded(input_path)?;
     let frame_bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|p| p.checked_mul(4))
@@ -1037,10 +1050,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             let mut err_guard =
                                 worker_error.lock().unwrap_or_else(|e| e.into_inner());
                             if err_guard.is_none() {
-                                *err_guard = Some(format!(
-                                    "failed to open '{}': {e}",
-                                    input_path.display()
-                                ));
+                                *err_guard =
+                                    Some(format!("failed to open '{}': {e}", input_path.display()));
                             }
                             return;
                         }
@@ -1199,8 +1210,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                             }
 
-                            let update_g =
-                                altref_lag == 0 && multi_ref && !is_key && li % 12 == 0;
+                            let update_g = altref_lag == 0 && multi_ref && !is_key && li % 12 == 0;
                             let next_g = if g_slot == 1 { 2 } else { 1 };
                             let res = if is_key {
                                 encode_intra_keyframe_lossy_cfg(&cur, cfg)
@@ -1295,8 +1305,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             *slot = Ok(pkts);
                         }
                         let is_err = slot.is_err();
-                        results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] =
-                            Some(gop_res);
+                        results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] = Some(gop_res);
                         if is_err {
                             return;
                         }
@@ -1308,7 +1317,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             return Err(err);
         }
         for gop_res in gop_results {
-            let pkts = gop_res.unwrap_or_else(|| Err("internal error: missing GOP result".to_owned()))?;
+            let pkts =
+                gop_res.unwrap_or_else(|| Err("internal error: missing GOP result".to_owned()))?;
             for (is_key, vp9_data) in pkts {
                 let pts_ns = ((idx as u128 * 1_000_000_000) / fps as u128) as i64;
                 let next_pts_ns = (((idx + 1) as u128 * 1_000_000_000) / fps as u128) as i64;
@@ -1363,7 +1373,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         prev_slice
                     };
                     s.spawn(move || {
-                        let is_key = global_i % VP9_GOP == 0 || ref_slice.is_none();
+                        let is_key = global_i.is_multiple_of(VP9_GOP) || ref_slice.is_none();
                         let cur = match Vp9Yuv420Frame::from_packed(width, height, cur_slice) {
                             Ok(f) => f,
                             Err(e) => {
@@ -1432,7 +1442,7 @@ fn encode_h264_bytes(
     preset: H264Preset,
 ) -> Result<Vec<u8>, String> {
     let (y_len, uv_len, frame_bytes) = yuv420p_frame_layout(width, height)?;
-    if raw_yuv.is_empty() || raw_yuv.len() % frame_bytes != 0 {
+    if raw_yuv.is_empty() || !raw_yuv.len().is_multiple_of(frame_bytes) {
         return Err(format!(
             "input YUV420P size ({} bytes) is not a positive multiple of {width}x{height} frame size ({frame_bytes} bytes)",
             raw_yuv.len()
@@ -1771,14 +1781,14 @@ fn parse_wav(data: &[u8]) -> Result<WavAudio, String> {
     let mut samples = Vec::with_capacity(sample_count);
     match format {
         WavSampleFormat::Pcm16 => {
-            for chunk in pcm.chunks_exact(2) {
-                let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+            for &chunk in pcm.as_chunks::<2>().0 {
+                let s = i16::from_le_bytes(chunk);
                 samples.push(s as f64 / 32768.0);
             }
         }
         WavSampleFormat::Float32 => {
-            for chunk in pcm.chunks_exact(4) {
-                let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for &chunk in pcm.as_chunks::<4>().0 {
+                let s = f32::from_le_bytes(chunk);
                 samples.push(s as f64);
             }
         }
