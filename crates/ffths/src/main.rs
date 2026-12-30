@@ -273,11 +273,22 @@ fn run() -> Result<i32, String> {
             let preload_val = validate_preload_value(&preload)?;
             let audit = audit_ffmpeg_args(&opts.ffmpeg_args);
 
+            let merged = if !preload_val.is_empty() {
+                match std::env::var("LD_PRELOAD") {
+                    Ok(existing) if !existing.trim().is_empty() => {
+                        format!("{preload_val}:{existing}")
+                    }
+                    _ => preload_val,
+                }
+            } else {
+                String::new()
+            };
+
             if opts.dry_run {
+                let escaped = merged.replace('\'', "'\\''");
                 println!(
-                    "{} LD_PRELOAD=\"{}\" {} {}",
+                    "{} LD_PRELOAD='{escaped}' {} {}",
                     c.bold("[dry-run]"),
-                    preload_val,
                     opts.ffmpeg_bin,
                     opts.ffmpeg_args.join(" ")
                 );
@@ -289,13 +300,7 @@ fn run() -> Result<i32, String> {
             }
 
             let mut proc_cmd = ProcessCommand::new(&opts.ffmpeg_bin);
-            if !preload_val.is_empty() {
-                let merged = match std::env::var("LD_PRELOAD") {
-                    Ok(existing) if !existing.trim().is_empty() => {
-                        format!("{preload_val}:{existing}")
-                    }
-                    _ => preload_val,
-                };
+            if !merged.is_empty() {
                 proc_cmd.env("LD_PRELOAD", &merged);
             }
             proc_cmd.args(&opts.ffmpeg_args);

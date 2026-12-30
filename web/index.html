@@ -255,9 +255,11 @@ function render() {
     const cap = 512;
     const ptr = wasm.ffths_web_alloc(cap);
     const n = wasm.ffths_web_score_json(rustMask, ptr, cap);
-    const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, n));
+    if (n > 0) {
+      const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, n));
+      score = JSON.parse(text);
+    }
     wasm.ffths_web_dealloc(ptr, cap);
-    score = JSON.parse(text);
   } else {
     const active = PLANKS.filter((_, i) => (rustMask & (1n << BigInt(i))) !== 0n);
     const rts = new Set();
