@@ -1046,7 +1046,21 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             return;
                         }
                     };
-                    let mut gop_buf = vec![0u8; frame_bytes * VP9_GOP];
+                    let gop_buf_len = match frame_bytes.checked_mul(VP9_GOP) {
+                        Some(n) => n,
+                        None => {
+                            let mut guard =
+                                results_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            for slot in guard.iter_mut() {
+                                if slot.is_none() {
+                                    *slot = Some(Err("GOP buffer size overflow".to_owned()));
+                                    break;
+                                }
+                            }
+                            return;
+                        }
+                    };
+                    let mut gop_buf = vec![0u8; gop_buf_len];
                     loop {
                         let g = next_gop.fetch_add(1, Ordering::Relaxed);
                         if g >= num_gops {
@@ -1055,8 +1069,16 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         let g_start = g * VP9_GOP;
                         let g_end = (g_start + VP9_GOP).min(total_frames);
                         let g_len = g_end - g_start;
-                        let read_bytes = g_len * frame_bytes;
-                        let byte_off = (g_start * frame_bytes) as u64;
+                        let (Some(read_bytes), Some(byte_off)) = (
+                            g_len.checked_mul(frame_bytes),
+                            g_start
+                                .checked_mul(frame_bytes)
+                                .and_then(|v| u64::try_from(v).ok()),
+                        ) else {
+                            results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] =
+                                Some(Err(format!("GOP offset overflow at frame {g_start}")));
+                            return;
+                        };
                         if let Err(e) = worker_reader
                             .seek(std::io::SeekFrom::Start(byte_off))
                             .and_then(|_| worker_reader.read_exact(&mut gop_buf[..read_bytes]))

@@ -164,8 +164,8 @@ fn validate_preload_value(preload: &ffths_core::PreloadReport) -> Result<String,
         return Err("LD_PRELOAD entry path contains ':' delimiter".into());
     }
     let val = preload.as_env_value();
-    if val.contains('\0') || val.contains('\n') || val.contains('\r') || val.contains(' ') {
-        return Err("LD_PRELOAD path contains forbidden control character or space".into());
+    if val.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("LD_PRELOAD path contains forbidden control character or whitespace".into());
     }
     Ok(val)
 }
