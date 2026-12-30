@@ -886,6 +886,9 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     "draft" => {
                         fast_me = true;
                         no_lf = true;
+                        subpel_me = false;
+                        adaptive_split = false;
+                        split_8x8 = false;
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
@@ -894,25 +897,34 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     "fast" => {
                         fast_me = true;
                         no_lf = false;
+                        subpel_me = false;
+                        adaptive_split = true;
+                        split_8x8 = false;
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
                         kf_boost = 28;
                     }
                     "balanced" => {
-                        fast_me = false;
+                        fast_me = true;
                         no_lf = false;
+                        subpel_me = true;
+                        adaptive_split = false;
+                        split_8x8 = false;
                         tx_select = false;
                         tx_32x32 = false;
                         intra_modes = false;
                         kf_boost = 28;
                     }
                     "quality" => {
-                        fast_me = false;
+                        fast_me = true;
                         no_lf = false;
-                        tx_select = true;
-                        tx_32x32 = true;
-                        intra_modes = true;
+                        subpel_me = true;
+                        adaptive_split = true;
+                        split_8x8 = false;
+                        tx_select = false;
+                        tx_32x32 = false;
+                        intra_modes = false;
                         kf_boost = 48;
                     }
                     other => {
