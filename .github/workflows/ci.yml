@@ -20,10 +20,10 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Release build (CLI)
-        run: cargo build --release -p ffths
+        run: cargo build --locked --release -p ffths
       - name: Release build (WASM)
-        run: cargo build --release --target wasm32-unknown-unknown -p ffths-web
+        run: cargo build --locked --release --target wasm32-unknown-unknown -p ffths-web
