@@ -435,6 +435,20 @@ pub fn export_json(report: &HullReport) -> String {
     s
 }
 
+fn dot_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Export the Ship of Theseus plank hull as a Graphviz DOT graph.
 pub fn export_dot(report: &HullReport) -> String {
     let mut s = String::with_capacity(4096);
@@ -454,12 +468,14 @@ pub fn export_dot(report: &HullReport) -> String {
             crate::hull::PlankStatus::SourceOnly => "#27272a",
             crate::hull::PlankStatus::Missing => "#450a0a",
         };
-        let label = format!("{}\\n({})\\n{}", p.id, p.soname, pr.status.as_str());
+        let pid = dot_escape(p.id);
+        let soname = dot_escape(p.soname);
+        let status = dot_escape(pr.status.as_str());
+        let label = format!("{pid}\\n({soname})\\n{status}");
         s.push_str(&format!(
-            "  \"{}\" [label=\"{}\", fillcolor=\"{}\", color=\"#52525b\"];\n",
-            p.id, label, fill
+            "  \"{pid}\" [label=\"{label}\", fillcolor=\"{fill}\", color=\"#52525b\"];\n"
         ));
-        s.push_str(&format!("  \"cli-ffmpeg\" -> \"{}\";\n", p.id));
+        s.push_str(&format!("  \"cli-ffmpeg\" -> \"{pid}\";\n"));
     }
 
     s.push_str("}\n");

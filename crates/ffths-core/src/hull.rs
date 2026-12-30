@@ -140,7 +140,7 @@ pub fn parse_ld_preload(raw: &str) -> PreloadReport {
             .and_then(|n| n.to_str())
             .unwrap_or(trimmed);
         for (idx, plank) in ALL_PLANKS.iter().enumerate() {
-            if !plank.has_soname() || (matched_mask & (1u64 << idx)) != 0 {
+            if idx >= 64 || !plank.has_soname() || (matched_mask & (1u64 << idx)) != 0 {
                 continue;
             }
             if matches_plank_so_filename(fname, plank) {
