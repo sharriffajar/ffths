@@ -90,7 +90,7 @@
       <div class="gauge-num" id="scoreNum">0 / 80 (0.0%)</div>
       <div class="bar"><div id="scoreBar"></div></div>
       <div class="btn-row">
-        <button onclick="setAll(true)">All 31 Rust</button>
+        <button onclick="setAll(true)">All 45 Rust</button>
         <button onclick="setAll(false)">All C (Reset)</button>
         <button onclick="setDropIns()">Drop-In .so Only</button>
       </div>
@@ -109,6 +109,7 @@
         <button onclick="setSample('ffmpeg -i in.mp4 -vf yadif=1,hqdn3d,minterpolate=fps=60 -c:v prores_ks -c:a aac out.mov')">Video Pipeline</button>
         <button onclick="setSample('ffmpeg -i bluray:/mnt/bd -c:s dvb_teletext -c:a ac3 out.mxf')">Broadcast / Disc</button>
         <button onclick="setSample('ffmpeg -i in.wav -f chromaprint fp.txt')">Chromaprint</button>
+        <button onclick="setSample('ffmpeg -i in.mkv -c:v libvpx-vp9 -c:a libopus -vf lut3d=grade.cube rtmp://live.example.com/app/key')">VP9 / Opus / RTMP</button>
       </div>
     </div>
   </section>
@@ -154,22 +155,37 @@ const PLANKS = [
   { id: "hwaccelrs", soname: "libhwaccelrs.so.0", cat: "Infra", dropin: false, deps: [] },
   { id: "rustren", soname: "none", cat: "Infra", dropin: false, deps: [] },
   { id: "cef-rs", soname: "libcef.so", cat: "Infra", dropin: false, deps: [] },
+  { id: "probers", soname: "libprobers.so.0", cat: "Infra", dropin: false, deps: [] },
+  { id: "mpegtsrs", soname: "libmpegtsrs.so.0", cat: "Container", dropin: false, deps: [] },
+  { id: "cears", soname: "libcears.so.0", cat: "Subtitle", dropin: false, deps: [] },
+  { id: "bsfrs", soname: "libbsfrs.so.0", cat: "Infra", dropin: false, deps: [] },
+  { id: "lut3drs", soname: "liblut3drs.so.0", cat: "Color", dropin: false, deps: [] },
+  { id: "eqfftrs", soname: "libeqfftrs.so.0", cat: "Audio", dropin: false, deps: [] },
+  { id: "rematrixrs", soname: "librematrixrs.so.0", cat: "Audio", dropin: false, deps: [] },
+  { id: "framers", soname: "libframers.so.0", cat: "Infra", dropin: false, deps: [] },
+  { id: "hlsdashrs", soname: "libhlsdashrs.so.0", cat: "Transport", dropin: false, deps: [] },
+  { id: "mkvrs", soname: "libmkvrs.so.0", cat: "Container", dropin: false, deps: [] },
+  { id: "legacyfmtrs", soname: "liblegacyfmtrs.so.0", cat: "Container", dropin: false, deps: [] },
+  { id: "rtmprs", soname: "librtmprs.so.0", cat: "Transport", dropin: false, deps: [] },
+  { id: "opusrs", soname: "libopusrs.so.0", cat: "Codec", dropin: false, deps: [] },
+  { id: "vp9rs", soname: "libvp9rs.so.0", cat: "Codec", dropin: false, deps: [] },
 ];
 
 const RUNTIMES = ["libstdc++.so.6", "libgomp.so.1", "libz.so.1", "libfftw3", "libvulkan", "liblcms2", "OpenSSL/GnuTLS", "mbedtls", "FreeType", "HarfBuzz", "FriBidi", "Fontconfig"];
 
-let rustMask = (1 << 31) - 1;
-let hitMask = 0;
+const ALL_MASK = (1n << BigInt(PLANKS.length)) - 1n;
+let rustMask = ALL_MASK;
+let hitMask = 0n;
 let wasm = null;
 
 function setAll(on) {
-  rustMask = on ? ((1 << 31) - 1) >>> 0 : 0;
+  rustMask = on ? ALL_MASK : 0n;
   render();
 }
 
 function setDropIns() {
-  rustMask = 0;
-  PLANKS.forEach((p, i) => { if (p.dropin) rustMask |= (1 << i); });
+  rustMask = 0n;
+  PLANKS.forEach((p, i) => { if (p.dropin) rustMask |= (1n << BigInt(i)); });
   render();
 }
 
@@ -183,22 +199,22 @@ function computeAuditMask(cmd) {
     const enc = new TextEncoder().encode(cmd);
     const ptr = wasm.ffths_web_alloc(enc.length);
     new Uint8Array(wasm.memory.buffer, ptr, enc.length).set(enc);
-    const mask = wasm.ffths_web_audit_mask(ptr, enc.length) >>> 0;
+    const mask = BigInt.asUintN(64, wasm.ffths_web_audit_mask(ptr, enc.length));
     wasm.ffths_web_dealloc(ptr, enc.length);
     return mask;
   }
   const low = cmd.toLowerCase();
-  let m = 0;
-  const checkRe = (idx, re) => { if (re.test(low)) m |= (1 << idx); };
+  let m = 0n;
+  const checkRe = (idx, re) => { if (re.test(low)) m |= (1n << BigInt(idx)); };
   checkRe(0, /(?:^|[\s,=;])(?:ass|subtitles)(?:=|$|[\s,;])|\.ass\b/);
   checkRe(1, /\blibvmaf\b/);
-  checkRe(2, /\bresampler=soxr\b/);
+  checkRe(2, /\bresampler=['"]?soxr['"]?\b/);
   checkRe(3, /\bzscale\b/);
   checkRe(4, /\bvidstab(?:detect|transform)\b/);
   checkRe(5, /\brubberband\b/);
   checkRe(6, /\bchromaprint\b/);
   checkRe(7, /\bsofalizer\b/);
-  checkRe(8, /\bbs2b\b/);
+  checkRe(8, /\b(?:bs2b|arnndn)\b/);
   checkRe(9, /\blibmp3lame\b/);
   checkRe(11, /\bdvb_teletext\b/);
   checkRe(12, /\bsrt:\/\//);
@@ -213,13 +229,20 @@ function computeAuditMask(cmd) {
   checkRe(22, /-c:a(?::\d+)?\s+ac3\b/);
   checkRe(23, /-c:a(?::\d+)?\s+aac\b/);
   checkRe(27, /\bbluray:/);
-  return m >>> 0;
+  checkRe(32, /(?:-f\s+mpegts\b|\.(?:ts|m2ts)\b)/);
+  checkRe(35, /\blut3d\b/);
+  checkRe(36, /\b(?:biquad|acompressor|afftdn)\b/);
+  checkRe(40, /(?:-f\s+(?:matroska|webm)\b|\.(?:mkv|webm)\b)/);
+  checkRe(42, /\brtmps?:\/\//);
+  checkRe(43, /-c:a(?::\d+)?\s+(?:lib)?opus\b/);
+  checkRe(44, /-c:v(?::\d+)?\s+(?:libvpx-)?vp9\b/);
+  return m;
 }
 
 function updateAudit() {
   const cmd = document.getElementById("cmdInput").value;
   hitMask = computeAuditMask(cmd);
-  const hits = PLANKS.filter((_, i) => (hitMask & (1 << i)) !== 0).map(p => p.id);
+  const hits = PLANKS.filter((_, i) => (hitMask & (1n << BigInt(i))) !== 0n).map(p => p.id);
   document.getElementById("auditSummary").textContent = hits.length
     ? `Intercepted by ${hits.length} Rust plank(s): ${hits.join(", ")}`
     : "No Rust planks matched for this command.";
@@ -236,7 +259,7 @@ function render() {
     wasm.ffths_web_dealloc(ptr, cap);
     score = JSON.parse(text);
   } else {
-    const active = PLANKS.filter((_, i) => (rustMask & (1 << i)) !== 0);
+    const active = PLANKS.filter((_, i) => (rustMask & (1n << BigInt(i))) !== 0n);
     const rts = new Set();
     active.forEach(p => p.deps.forEach(d => { if (RUNTIMES.includes(d)) rts.add(d); }));
     score = { rust_planks: active.length, total_map: 80, pct: (active.length / 80) * 100, runtimes: [...rts] };
@@ -250,8 +273,9 @@ function render() {
 
   const grid = document.getElementById("planksGrid");
   grid.innerHTML = PLANKS.map((p, i) => {
-    const isRust = (rustMask & (1 << i)) !== 0;
-    const isHit = (hitMask & (1 << i)) !== 0;
+    const bit = 1n << BigInt(i);
+    const isRust = (rustMask & bit) !== 0n;
+    const isHit = (hitMask & bit) !== 0n;
     return `<div class="plank ${isRust ? "rust" : ""} ${isHit ? "hit" : ""}" onclick="togglePlank(${i})">
       <div class="plank-head">
         <span class="plank-id">${p.id}</span>
@@ -263,7 +287,7 @@ function render() {
 }
 
 function togglePlank(i) {
-  rustMask ^= (1 << i);
+  rustMask ^= (1n << BigInt(i));
   render();
 }
 
