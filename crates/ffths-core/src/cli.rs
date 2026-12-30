@@ -33,6 +33,13 @@ lighter, safer, and memory-clean from stem to stern.
 /// Default workspace root used to discover sibling plank repositories.
 pub const DEFAULT_ROOT_DIR: &str = "/root";
 
+fn default_root_dir() -> PathBuf {
+    std::env::var_os("FFTHS_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT_DIR))
+}
+
 /// Default staging directory for SONAME symlinks.
 pub const DEFAULT_DIST_DIR: &str = "dist";
 
@@ -97,7 +104,7 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
     if args.is_empty() {
         return Ok(Command::Status(StatusOptions {
             json: false,
-            root_dir: PathBuf::from(DEFAULT_ROOT_DIR),
+            root_dir: default_root_dir(),
             dist_dir: PathBuf::from(DEFAULT_DIST_DIR),
         }));
     }
@@ -108,7 +115,7 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
     match sub {
         "status" | "hull" => {
             let mut json = false;
-            let mut root_dir = PathBuf::from(DEFAULT_ROOT_DIR);
+            let mut root_dir = default_root_dir();
             let mut dist_dir = PathBuf::from(DEFAULT_DIST_DIR);
             let mut i = 0;
             while i < rest.len() {
@@ -136,7 +143,7 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
         }
         "preload" => {
             let mut only = None;
-            let mut root_dir = PathBuf::from(DEFAULT_ROOT_DIR);
+            let mut root_dir = default_root_dir();
             let mut dist_dir = PathBuf::from(DEFAULT_DIST_DIR);
             let mut require_staged = false;
             let mut shell_export = false;
@@ -199,7 +206,7 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
         "exec" => {
             let mut dry_run = false;
             let mut only = None;
-            let mut root_dir = PathBuf::from(DEFAULT_ROOT_DIR);
+            let mut root_dir = default_root_dir();
             let mut dist_dir = PathBuf::from(DEFAULT_DIST_DIR);
             let mut ffmpeg_bin = "ffmpeg".to_string();
             let mut ffmpeg_args = Vec::new();
@@ -261,7 +268,7 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
         "manifesto" => Ok(Command::Manifesto),
         "export" => {
             let mut format = ExportFormat::Json;
-            let mut root_dir = PathBuf::from(DEFAULT_ROOT_DIR);
+            let mut root_dir = default_root_dir();
             let mut dist_dir = PathBuf::from(DEFAULT_DIST_DIR);
             let mut i = 0;
             while i < rest.len() {
