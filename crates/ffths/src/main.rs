@@ -285,7 +285,13 @@ fn run() -> Result<i32, String> {
 
             let mut proc_cmd = ProcessCommand::new(&opts.ffmpeg_bin);
             if !preload_val.is_empty() {
-                proc_cmd.env("LD_PRELOAD", &preload_val);
+                let merged = match std::env::var("LD_PRELOAD") {
+                    Ok(existing) if !existing.trim().is_empty() => {
+                        format!("{preload_val}:{existing}")
+                    }
+                    _ => preload_val,
+                };
+                proc_cmd.env("LD_PRELOAD", &merged);
             }
             proc_cmd.args(&opts.ffmpeg_args);
             let status = proc_cmd
