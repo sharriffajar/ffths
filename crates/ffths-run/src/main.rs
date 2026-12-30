@@ -1032,7 +1032,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     let mut worker_reader = match fs::File::open(input_path) {
                         Ok(f) => f,
                         Err(e) => {
-                            let mut guard = results_mutex.lock().unwrap();
+                            let mut guard =
+                                results_mutex.lock().unwrap_or_else(|e| e.into_inner());
                             for slot in guard.iter_mut() {
                                 if slot.is_none() {
                                     *slot = Some(Err(format!(
@@ -1060,7 +1061,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             .seek(std::io::SeekFrom::Start(byte_off))
                             .and_then(|_| worker_reader.read_exact(&mut gop_buf[..read_bytes]))
                         {
-                            results_mutex.lock().unwrap()[g] =
+                            results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] =
                                 Some(Err(format!("failed to read GOP at frame {g_start}: {e}")));
                             return;
                         }
@@ -1276,7 +1277,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             *slot = Ok(pkts);
                         }
                         let is_err = slot.is_err();
-                        results_mutex.lock().unwrap()[g] = Some(gop_res);
+                        results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] =
+                            Some(gop_res);
                         if is_err {
                             return;
                         }

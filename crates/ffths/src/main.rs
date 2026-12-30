@@ -195,6 +195,9 @@ fn run() -> Result<i32, String> {
                     preload.missing.join(", ")
                 );
             }
+            if preload.entries.iter().any(|p| p.contains(':')) {
+                return Err("LD_PRELOAD entry path contains ':' delimiter".into());
+            }
             let val = preload.as_env_value();
             if val.contains('\0') || val.contains('\n') || val.contains('\r') || val.contains(' ') {
                 return Err("LD_PRELOAD path contains forbidden control character or space".into());
