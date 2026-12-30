@@ -90,7 +90,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--subpel] [--kf-boost N] [--adaptive-split|--no-adaptive-split] [--fast] [--no-lf] [-q|--quiet]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--subpel] [--split-8x8] [--kf-boost N] [--adaptive-split|--no-adaptive-split] [--fast] [--no-lf] [-q|--quiet]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -759,6 +759,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut fast_me = false;
     let mut no_lf = false;
     let mut subpel_me = false;
+    let mut split_8x8 = false;
     let mut kf_boost: u8 = 0;
     let mut quiet = false;
 
@@ -924,6 +925,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             }
             "--subpel" => {
                 subpel_me = true;
+                i += 1;
+            }
+            "--split-8x8" => {
+                split_8x8 = true;
                 i += 1;
             }
             "--kf-boost" => {
@@ -1156,6 +1161,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             cfg.adaptive_split = adaptive_split;
                             cfg.fast_me = fast_me;
                             cfg.subpel_me = subpel_me;
+                            cfg.split_8x8 = split_8x8;
                             if no_lf {
                                 cfg.loop_filter_level = 0;
                             }
