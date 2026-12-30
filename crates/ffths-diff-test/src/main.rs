@@ -30,11 +30,29 @@ impl XorShift64 {
     }
 }
 
+fn ffths_repo_dir() -> std::path::PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(manifest)
+        .to_path_buf()
+}
+
+fn workspace_parent_dir() -> std::path::PathBuf {
+    if let Ok(root) = std::env::var("FFTHS_ROOT") {
+        return std::path::PathBuf::from(root);
+    }
+    let repo = ffths_repo_dir();
+    repo.parent().unwrap_or(&repo).to_path_buf()
+}
+
 fn assert_planks_metadata() {
     assert_eq!(ALL_PLANKS.len(), 45, "expected 45 planks");
     assert_eq!(PLANK_COUNT, 45, "PLANK_COUNT must be 45");
     let mut ids = BTreeSet::new();
-    let root = Path::new("/root");
+    let root_buf = workspace_parent_dir();
+    let root = root_buf.as_path();
     let mut present_dirs = 0usize;
 
     for p in &ALL_PLANKS {
@@ -291,7 +309,8 @@ fn assert_false_positive_traps() {
 }
 
 fn assert_live_ffths_exec() {
-    let bin = Path::new("/root/ffths/target/release/ffths");
+    let bin_buf = ffths_repo_dir().join("target/release/ffths");
+    let bin = bin_buf.as_path();
     if !bin.is_file() {
         println!("[SKIP] live exec test (release binary not built yet)");
         return;
@@ -380,7 +399,9 @@ fn assert_live_ffths_exec() {
 }
 
 fn assert_exports_and_exec_dry_run() {
-    let report = scan_hull(Path::new("/root"), Path::new("/root/ffths/dist"));
+    let root = workspace_parent_dir();
+    let dist = ffths_repo_dir().join("dist");
+    let report = scan_hull(&root, &dist);
     let json = export_json(&report);
     assert!(json.starts_with("{\n"), "JSON must start with object");
     assert!(json.trim_end().ends_with('}'), "JSON must end with object");
