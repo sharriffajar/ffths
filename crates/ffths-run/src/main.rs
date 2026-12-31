@@ -113,16 +113,21 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
 const MAX_INMEM_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 fn read_file_bounded(path: &Path) -> Result<Vec<u8>, String> {
-    let meta =
-        fs::metadata(path).map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
-    if meta.len() > MAX_INMEM_INPUT_BYTES {
+    use std::io::Read;
+    let file =
+        fs::File::open(path).map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
+    let mut buf = Vec::new();
+    let limit = MAX_INMEM_INPUT_BYTES.saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    if (buf.len() as u64) > MAX_INMEM_INPUT_BYTES {
         return Err(format!(
-            "input '{}' is {} bytes, exceeding in-memory limit of {MAX_INMEM_INPUT_BYTES} bytes",
-            path.display(),
-            meta.len()
+            "input '{}' exceeds in-memory limit of {MAX_INMEM_INPUT_BYTES} bytes",
+            path.display()
         ));
     }
-    fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))
+    Ok(buf)
 }
 
 fn cmd_remux_mkv(args: &[String]) -> Result<(), String> {

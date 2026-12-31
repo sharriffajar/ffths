@@ -129,8 +129,19 @@ fn find_plank_indexed(id: &str) -> Option<(usize, &'static Plank)> {
 fn is_metadata_or_opaque_value_flag(arg: &str) -> bool {
     matches!(
         arg,
-        "-metadata" | "-title" | "-comment" | "-author" | "-copyright" | "-map_metadata"
+        "-metadata"
+            | "-title"
+            | "-comment"
+            | "-author"
+            | "-copyright"
+            | "-map_metadata"
+            | "-bsf"
+            | "-map"
+            | "-pix_fmt"
     ) || arg.starts_with("-metadata:")
+        || arg.starts_with("-bsf:")
+        || arg.starts_with("-tag:")
+        || arg.starts_with("-pix_fmt:")
 }
 
 #[inline]

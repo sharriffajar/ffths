@@ -134,6 +134,7 @@ pub fn parse_ld_preload(raw: &str) -> PreloadReport {
         }
         if !Path::new(trimmed).exists() {
             missing.push(trimmed.to_string());
+            continue;
         }
         let fname = Path::new(trimmed)
             .file_name()
