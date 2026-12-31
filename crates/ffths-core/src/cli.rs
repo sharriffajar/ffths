@@ -492,3 +492,15 @@ pub fn export_dot(report: &HullReport) -> String {
     s.push_str("}\n");
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::dot_escape;
+
+    #[test]
+    fn dot_escape_handles_quotes_slashes_and_control_chars() {
+        assert_eq!(dot_escape("a\"b\\c\n\r\t"), "a\\\"b\\\\c\\n\\r\\t");
+        assert_eq!(dot_escape("\x00\x1f\x7f"), "\\u0000\\u001f\\u007f");
+        assert_eq!(dot_escape("libass.so.9"), "libass.so.9");
+    }
+}

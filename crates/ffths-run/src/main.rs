@@ -777,6 +777,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut height: Option<u32> = None;
     let mut fps: u32 = 30;
     let mut qindex: u8 = 0;
+    let mut preset_set = false;
     let mut crf: Option<u8> = None;
     let mut bitrate_kbps: Option<u32> = None;
     let mut rc_mode = BitrateMode::Vbr;
@@ -909,6 +910,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 i += 1;
             }
             "--preset" => {
+                preset_set = true;
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| "missing value for --preset".to_owned())?;
@@ -1067,6 +1069,11 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     } else {
         crf.map(RateControlMode::Crf)
     };
+    if qindex == 0 && rc_mode_sel.is_none() && preset_set {
+        eprintln!(
+            "warning: --preset is ignored in lossless mode (--qindex 0 without --crf/--bitrate)"
+        );
+    }
     if qindex > 0 || rc_mode_sel.is_some() {
         type GopPackets = Vec<(bool, Vec<u8>)>;
         use std::io::Seek;
