@@ -392,29 +392,44 @@ fn encode_webm_alpha_bytes(
     let total_frames = raw_rgba.len() / frame_bytes;
     let gop_size = gop.max(1) as usize;
     let num_gops = total_frames.div_ceil(gop_size);
-    let mut gop_results: Vec<Result<Vec<WebmFrame>, String>> =
-        (0..num_gops).map(|_| Ok(Vec::new())).collect();
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    let n_workers = num_gops.min(cores).clamp(1, 12);
+    let next_gop = std::sync::atomic::AtomicUsize::new(0);
+    let gop_results = std::sync::Mutex::new(
+        (0..num_gops)
+            .map(|_| None::<Result<Vec<WebmFrame>, String>>)
+            .collect::<Vec<_>>(),
+    );
 
     std::thread::scope(|s| {
-        for (g, slot) in gop_results.iter_mut().enumerate() {
-            let start_f = g * gop_size;
-            let end_f = (start_f + gop_size).min(total_frames);
-            let slice = &raw_rgba[start_f * frame_bytes..end_f * frame_bytes];
-            s.spawn(move || {
+        for _ in 0..n_workers {
+            let next_gop = &next_gop;
+            let gop_results = &gop_results;
+            s.spawn(move || loop {
+                let g = next_gop.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if g >= num_gops {
+                    break;
+                }
+                let start_f = g * gop_size;
+                let end_f = (start_f + gop_size).min(total_frames);
+                let slice = &raw_rgba[start_f * frame_bytes..end_f * frame_bytes];
                 let mut rc = rc_mode_sel.map(RateController::new);
                 let mut prev_color: Option<Vp9Yuv420Buf> = None;
                 let mut prev_alpha: Option<Vp9Yuv420Buf> = None;
                 let mut out_frames = Vec::with_capacity(end_f - start_f);
+                let mut err: Option<String> = None;
                 for li in 0..(end_f - start_f) {
                     let chunk = &slice[li * frame_bytes..(li + 1) * frame_bytes];
                     let (color_buf, alpha_buf) = match rgba_to_yuva420(chunk, width, height) {
                         Ok(pair) => pair,
                         Err(e) => {
-                            *slot = Err(format!(
+                            err = Some(format!(
                                 "RGBA->YUVA420 failed at frame {}: {e}",
                                 start_f + li
                             ));
-                            return;
+                            break;
                         }
                     };
                     let is_key = li == 0;
@@ -434,11 +449,11 @@ fn encode_webm_alpha_bytes(
                         match res {
                             Ok(pkt) => (pkt, color_buf),
                             Err(e) => {
-                                *slot = Err(format!(
+                                err = Some(format!(
                                     "color encode failed at frame {}: {e}",
                                     start_f + li
                                 ));
-                                return;
+                                break;
                             }
                         }
                     } else {
@@ -455,11 +470,11 @@ fn encode_webm_alpha_bytes(
                         match res {
                             Ok(pair) => pair,
                             Err(e) => {
-                                *slot = Err(format!(
+                                err = Some(format!(
                                     "color encode failed at frame {}: {e}",
                                     start_f + li
                                 ));
-                                return;
+                                break;
                             }
                         }
                     };
@@ -477,11 +492,11 @@ fn encode_webm_alpha_bytes(
                         match res {
                             Ok(pkt) => (pkt, alpha_buf),
                             Err(e) => {
-                                *slot = Err(format!(
+                                err = Some(format!(
                                     "alpha encode failed at frame {}: {e}",
                                     start_f + li
                                 ));
-                                return;
+                                break;
                             }
                         }
                     } else {
@@ -498,11 +513,11 @@ fn encode_webm_alpha_bytes(
                         match res {
                             Ok(pair) => pair,
                             Err(e) => {
-                                *slot = Err(format!(
+                                err = Some(format!(
                                     "alpha encode failed at frame {}: {e}",
                                     start_f + li
                                 ));
-                                return;
+                                break;
                             }
                         }
                     };
@@ -519,14 +534,24 @@ fn encode_webm_alpha_bytes(
                         alpha: Some(alpha_pkt),
                     });
                 }
-                *slot = Ok(out_frames);
+                if let Ok(mut guard) = gop_results.lock() {
+                    guard[g] = Some(match err {
+                        Some(msg) => Err(msg),
+                        None => Ok(out_frames),
+                    });
+                }
             });
         }
     });
 
+    let gop_results = gop_results
+        .into_inner()
+        .map_err(|_| "internal error: alpha GOP mutex poisoned".to_owned())?;
     let mut all_frames = Vec::with_capacity(total_frames);
-    for res in gop_results {
-        all_frames.extend(res?);
+    for (g, res) in gop_results.into_iter().enumerate() {
+        let frames =
+            res.ok_or_else(|| format!("internal error: missing alpha GOP {g} result"))??;
+        all_frames.extend(frames);
     }
     mux_webm_vp9(width, height, fps, 1, true, &all_frames)
         .map_err(|e| format!("WebM alpha mux failed: {e}"))
