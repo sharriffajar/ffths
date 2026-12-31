@@ -417,3 +417,27 @@ pub fn compose_ld_preload(
         matched_planks,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plank_status_has_artifact_contract() {
+        assert!(PlankStatus::Active.has_artifact());
+        assert!(PlankStatus::Staged.has_artifact());
+        assert!(PlankStatus::Built.has_artifact());
+        assert!(!PlankStatus::SourceOnly.has_artifact());
+        assert!(!PlankStatus::Missing.has_artifact());
+    }
+
+    #[test]
+    fn parse_preload_deduplicates_and_tracks_missing() {
+        let raw = "/nonexistent/a.so:/nonexistent/a.so: :";
+        let report = parse_ld_preload(raw);
+        assert!(report.entries.is_empty());
+        assert_eq!(report.duplicates_removed, 1);
+        assert_eq!(report.missing.len(), 1);
+        assert!(report.matched_planks.is_empty());
+    }
+}

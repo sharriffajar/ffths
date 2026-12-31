@@ -95,6 +95,11 @@ pub fn audit_ffmpeg_args(args: &[String]) -> AuditReport {
                 push_match("hwaccelrs", arg, val, "hardware accel context");
                 i += 1;
             }
+        } else if arg == "-bsf" || arg.starts_with("-bsf:") {
+            if let Some(val) = args.get(i + 1) {
+                push_match("bsfrs", arg, val, "bitstream filter");
+                i += 1;
+            }
         } else if arg == "-i" {
             if let Some(val) = args.get(i + 1) {
                 inspect_url(arg, val, &mut push_match);
@@ -135,11 +140,9 @@ fn is_metadata_or_opaque_value_flag(arg: &str) -> bool {
             | "-author"
             | "-copyright"
             | "-map_metadata"
-            | "-bsf"
             | "-map"
             | "-pix_fmt"
     ) || arg.starts_with("-metadata:")
-        || arg.starts_with("-bsf:")
         || arg.starts_with("-tag:")
         || arg.starts_with("-pix_fmt:")
 }
@@ -325,6 +328,17 @@ fn inspect_filtergraph(flag: &str, graph: &str, push: &mut impl FnMut(&str, &str
             || name_raw.eq_ignore_ascii_case("afftdn")
         {
             push("eqfftrs", flag, name_raw, "audio EQ/dynamics/FFT filter");
+        } else if name_raw.eq_ignore_ascii_case("pan")
+            || name_raw.eq_ignore_ascii_case("channelmap")
+        {
+            push("rematrixrs", flag, name_raw, "audio channel matrix/remap");
+        } else if name_raw.eq_ignore_ascii_case("readeia608")
+            || name_raw.eq_ignore_ascii_case("cea608")
+            || name_raw.eq_ignore_ascii_case("cea708")
+        {
+            push("cears", flag, name_raw, "CEA-608/708 closed captions");
+        } else if name_raw.eq_ignore_ascii_case("showinfo") {
+            push("framers", flag, name_raw, "frame metadata inspection");
         } else if name_raw.eq_ignore_ascii_case("aresample") {
             // Match actual `resampler=soxr` option with quote-aware ':' splitting.
             let mut uses_soxr = false;
@@ -461,6 +475,16 @@ fn inspect_format(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, &str,
         push("mkvrs", flag, val, "Matroska / WebM container");
     } else if v.eq_ignore_ascii_case("mpegts") {
         push("mpegtsrs", flag, val, "MPEG-TS container");
+    } else if v.eq_ignore_ascii_case("hls") || v.eq_ignore_ascii_case("dash") {
+        push("hlsdashrs", flag, val, "HLS / DASH adaptive manifest");
+    } else if v.eq_ignore_ascii_case("flv")
+        || v.eq_ignore_ascii_case("avi")
+        || v.eq_ignore_ascii_case("asf")
+        || v.eq_ignore_ascii_case("rm")
+    {
+        push("legacyfmtrs", flag, val, "legacy container format");
+    } else if v.eq_ignore_ascii_case("rawvideo") {
+        push("framers", flag, val, "raw video frame stream");
     }
 }
 
@@ -487,6 +511,16 @@ fn inspect_url(flag: &str, val: &str, push: &mut impl FnMut(&str, &str, &str, &s
         push("subrs", flag, val, "ASS/SSA subtitle file");
     } else if ends_with_ascii_ci(v, ".sofa") {
         push("mysofars", flag, val, "SOFA HRTF dataset");
+    } else if ends_with_ascii_ci(v, ".m3u8") || ends_with_ascii_ci(v, ".mpd") {
+        push("hlsdashrs", flag, val, "HLS / DASH manifest");
+    } else if ends_with_ascii_ci(v, ".flv")
+        || ends_with_ascii_ci(v, ".avi")
+        || ends_with_ascii_ci(v, ".wmv")
+        || ends_with_ascii_ci(v, ".asf")
+        || ends_with_ascii_ci(v, ".rm")
+        || ends_with_ascii_ci(v, ".rmvb")
+    {
+        push("legacyfmtrs", flag, val, "legacy container input/output");
     }
 }
 
@@ -551,5 +585,32 @@ mod tests {
         let r = audit_ffmpeg_args(&eq_lut);
         assert!(r.has_plank("lut3drs"));
         assert!(r.has_plank("eqfftrs"));
+    }
+
+    #[test]
+    fn audits_bsf_hls_legacy_rematrix_cea_and_frames() {
+        let args: Vec<String> = [
+            "-i",
+            "in.flv",
+            "-bsf:v",
+            "h264_mp4toannexb",
+            "-af",
+            "pan=stereo|c0=FL|c1=FR",
+            "-vf",
+            "readeia608,showinfo",
+            "-f",
+            "hls",
+            "out.m3u8",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let r = audit_ffmpeg_args(&args);
+        assert!(r.has_plank("legacyfmtrs"));
+        assert!(r.has_plank("bsfrs"));
+        assert!(r.has_plank("rematrixrs"));
+        assert!(r.has_plank("cears"));
+        assert!(r.has_plank("framers"));
+        assert!(r.has_plank("hlsdashrs"));
     }
 }

@@ -629,3 +629,20 @@ pub(crate) fn ends_with_ascii_ci(haystack: &str, suffix: &str) -> bool {
     let s = suffix.as_bytes();
     h.len() >= s.len() && h[h.len() - s.len()..].eq_ignore_ascii_case(s)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn registry_has_unique_ids_and_matches_count() {
+        assert_eq!(ALL_PLANKS.len(), PLANK_COUNT);
+        let mut seen = BTreeSet::new();
+        for p in ALL_PLANKS {
+            assert!(!p.id.is_empty());
+            assert!(!p.soname.is_empty());
+            assert!(seen.insert(p.id), "duplicate plank id: {}", p.id);
+        }
+    }
+}
