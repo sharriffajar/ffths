@@ -276,6 +276,15 @@ fn run() -> Result<i32, String> {
             let merged = if !preload_val.is_empty() {
                 match std::env::var("LD_PRELOAD") {
                     Ok(existing) if !existing.trim().is_empty() => {
+                        let invalid = existing
+                            .chars()
+                            .any(|ch| ch.is_control() || ch.is_whitespace());
+                        if invalid {
+                            return Err(
+                                "existing LD_PRELOAD contains control or whitespace characters"
+                                    .to_owned(),
+                            );
+                        }
                         format!("{preload_val}:{existing}")
                     }
                     _ => preload_val,
@@ -285,12 +294,14 @@ fn run() -> Result<i32, String> {
             };
 
             if opts.dry_run {
-                let escaped = merged.replace('\'', "'\\''");
+                let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                let quoted_args: Vec<String> = opts.ffmpeg_args.iter().map(|a| quote(a)).collect();
                 println!(
-                    "{} LD_PRELOAD='{escaped}' {} {}",
+                    "{} LD_PRELOAD={} {} {}",
                     c.bold("[dry-run]"),
-                    opts.ffmpeg_bin,
-                    opts.ffmpeg_args.join(" ")
+                    quote(&merged),
+                    quote(&opts.ffmpeg_bin),
+                    quoted_args.join(" ")
                 );
                 if !audit.unique_planks.is_empty() {
                     let names: Vec<&str> = audit.unique_planks.iter().map(|p| p.id).collect();
