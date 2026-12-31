@@ -1070,7 +1070,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     if qindex > 0 || rc_mode_sel.is_some() {
         type GopPackets = Vec<(bool, Vec<u8>)>;
         use std::io::Seek;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Mutex;
         let gop_bytes = (frame_bytes as u64).saturating_mul(VP9_GOP as u64);
         let max_budget = available_gop_budget_bytes();
@@ -1081,6 +1081,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             .clamp(1, cores as u64)
             .min(num_gops as u64) as usize;
         let next_gop = AtomicUsize::new(0);
+        let abort = AtomicBool::new(false);
         let mut gop_results: Vec<Option<Result<GopPackets, String>>> =
             (0..num_gops).map(|_| None).collect();
         let results_mutex = Mutex::new(&mut gop_results);
@@ -1088,12 +1089,14 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
         std::thread::scope(|s| {
             for _ in 0..gop_workers {
                 let next_gop = &next_gop;
+                let abort = &abort;
                 let results_mutex = &results_mutex;
                 let worker_error = &worker_error;
                 s.spawn(move || {
                     let mut worker_reader = match fs::File::open(input_path) {
                         Ok(f) => f,
                         Err(e) => {
+                            abort.store(true, Ordering::Relaxed);
                             let mut err_guard =
                                 worker_error.lock().unwrap_or_else(|e| e.into_inner());
                             if err_guard.is_none() {
@@ -1106,6 +1109,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     let gop_buf_len = match frame_bytes.checked_mul(VP9_GOP) {
                         Some(n) => n,
                         None => {
+                            abort.store(true, Ordering::Relaxed);
                             let mut err_guard =
                                 worker_error.lock().unwrap_or_else(|e| e.into_inner());
                             if err_guard.is_none() {
@@ -1116,6 +1120,9 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     };
                     let mut gop_buf = vec![0u8; gop_buf_len];
                     loop {
+                        if abort.load(Ordering::Relaxed) {
+                            break;
+                        }
                         let g = next_gop.fetch_add(1, Ordering::Relaxed);
                         if g >= num_gops {
                             break;
@@ -1129,6 +1136,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 .checked_mul(frame_bytes)
                                 .and_then(|v| u64::try_from(v).ok()),
                         ) else {
+                            abort.store(true, Ordering::Relaxed);
                             results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] =
                                 Some(Err(format!("GOP offset overflow at frame {g_start}")));
                             return;
@@ -1137,6 +1145,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             .seek(std::io::SeekFrom::Start(byte_off))
                             .and_then(|_| worker_reader.read_exact(&mut gop_buf[..read_bytes]))
                         {
+                            abort.store(true, Ordering::Relaxed);
                             results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] =
                                 Some(Err(format!("failed to read GOP at frame {g_start}: {e}")));
                             return;
@@ -1355,6 +1364,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         let is_err = slot.is_err();
                         results_mutex.lock().unwrap_or_else(|e| e.into_inner())[g] = Some(gop_res);
                         if is_err {
+                            abort.store(true, Ordering::Relaxed);
                             return;
                         }
                     }
