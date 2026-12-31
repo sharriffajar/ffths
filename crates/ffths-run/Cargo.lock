@@ -36,4 +36,4 @@ version = "0.1.0"
 
 [[package]]
 name = "vp9rs-core"
-version = "0.2.6"
+version = "0.3.0"
