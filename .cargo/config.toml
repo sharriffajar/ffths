@@ -1,4 +1,8 @@
-# Vectorize the pure-Rust h264encrs kernels (SAD, DCT, quant, half-pel build)
-# with the host CPU's SIMD. Output is byte-identical; only speed changes.
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=native"]
+# Optional CPU-native SIMD tuning for pure-Rust h264encrs kernels
+# (SAD, DCT, quant, half-pel build). Output is byte-identical; only speed changes.
+# Disabled by default so distributed binaries do not risk SIGILL on older CPUs.
+# Opt in per build with:
+#   RUSTFLAGS="-C target-cpu=native" cargo build --release
+#
+# [target.x86_64-unknown-linux-gnu]
+# rustflags = ["-C", "target-cpu=native"]

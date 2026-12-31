@@ -27,3 +27,9 @@ jobs:
         run: cargo build --locked --release -p ffths
       - name: Release build (WASM)
         run: cargo build --locked --release --target wasm32-unknown-unknown -p ffths-web
+      - name: Check committed WASM artifact is up to date
+        run: |
+          cmp -s target/wasm32-unknown-unknown/release/ffths_web.wasm web/ffths_web.wasm || {
+            echo "ERROR: web/ffths_web.wasm is stale; rebuild with: cargo build --locked --release --target wasm32-unknown-unknown -p ffths-web && cp target/wasm32-unknown-unknown/release/ffths_web.wasm web/ffths_web.wasm"
+            exit 1
+          }
