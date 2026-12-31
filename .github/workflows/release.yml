@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Release build (WASM)
+        run: cargo build --locked --release --target wasm32-unknown-unknown -p ffths-web
+      - name: Check committed WASM artifact is up to date
+        run: |
+          cmp -s target/wasm32-unknown-unknown/release/ffths_web.wasm web/ffths_web.wasm || {
+            echo "ERROR: web/ffths_web.wasm is stale"
+            exit 1
+          }
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Build release binary
+        run: cargo build --locked --release --target x86_64-unknown-linux-gnu -p ffths
+      - name: Package tarball and checksum
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="ffths-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist-release/${PKG}"
+          cp target/x86_64-unknown-linux-gnu/release/ffths "dist-release/${PKG}/ffths"
+          cp LICENSE-MIT LICENSE-APACHE README.md "dist-release/${PKG}/"
+          tar -C dist-release -czf "${PKG}.tar.gz" "${PKG}"
+          sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
+          echo "ARCHIVE=${PKG}.tar.gz" >> "$GITHUB_ENV"
+          echo "CHECKSUM=${PKG}.tar.gz.sha256" >> "$GITHUB_ENV"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.CHECKSUM }}
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" "$CHECKSUM" --clobber
+          else
+            gh release create "$TAG" "$ARCHIVE" "$CHECKSUM" --generate-notes
+          fi
