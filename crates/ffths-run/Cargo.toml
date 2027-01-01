@@ -8,6 +8,7 @@ publish = false
 
 [features]
 default = []
+vp9-simd = ["vp9rs-core/simd"]
 h264 = ["dep:h264encrs-core"]
 h264-avx2 = ["h264", "h264encrs-core/avx2"]
 
