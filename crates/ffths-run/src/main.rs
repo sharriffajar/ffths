@@ -960,7 +960,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                 match val.as_str() {
                     "draft" => {
                         fast_me = true;
-                        no_lf = true;
+                        no_lf = false;
                         subpel_me = false;
                         adaptive_split = false;
                         split_8x8 = false;
@@ -968,23 +968,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_32x32 = false;
                         intra_modes = false;
                         kf_boost = 28;
-                        uv_dc = 0;
-                        uv_ac = 0;
+                        uv_dc = -12;
+                        uv_ac = -12;
                     }
                     "fast" => {
-                        fast_me = true;
-                        no_lf = false;
-                        subpel_me = false;
-                        adaptive_split = true;
-                        split_8x8 = false;
-                        tx_select = false;
-                        tx_32x32 = false;
-                        intra_modes = false;
-                        kf_boost = 28;
-                        uv_dc = 0;
-                        uv_ac = 0;
-                    }
-                    "balanced" => {
                         fast_me = true;
                         no_lf = false;
                         subpel_me = true;
@@ -994,8 +981,21 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         tx_32x32 = false;
                         intra_modes = false;
                         kf_boost = 28;
-                        uv_dc = 0;
-                        uv_ac = 0;
+                        uv_dc = -12;
+                        uv_ac = -12;
+                    }
+                    "balanced" => {
+                        fast_me = true;
+                        no_lf = false;
+                        subpel_me = true;
+                        adaptive_split = true;
+                        split_8x8 = false;
+                        tx_select = false;
+                        tx_32x32 = false;
+                        intra_modes = false;
+                        kf_boost = 28;
+                        uv_dc = -12;
+                        uv_ac = -12;
                     }
                     "quality" => {
                         fast_me = true;
@@ -1003,12 +1003,12 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         subpel_me = true;
                         adaptive_split = true;
                         split_8x8 = false;
-                        tx_select = false;
+                        tx_select = true;
                         tx_32x32 = false;
                         intra_modes = false;
                         kf_boost = 0;
-                        uv_dc = -12;
-                        uv_ac = -12;
+                        uv_dc = -15;
+                        uv_ac = -15;
                     }
                     other => {
                         return Err(format!(
