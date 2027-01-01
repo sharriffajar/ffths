@@ -689,8 +689,8 @@ fn cmd_encode_webm_alpha(args: &[String]) -> Result<(), String> {
     let rc_mode_sel: Option<RateControlMode> = if let Some(kbps) = bitrate_kbps {
         Some(RateControlMode::TargetBitrate {
             bitrate_kbps: kbps,
-            fps_num: fps,
-            fps_den: 1,
+            fps_num: core::num::NonZeroU32::new(fps).ok_or_else(|| "fps must be > 0".to_owned())?,
+            fps_den: core::num::NonZeroU32::MIN,
             mode: rc_mode,
         })
     } else {
@@ -1062,8 +1062,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let rc_mode_sel: Option<RateControlMode> = if let Some(kbps) = bitrate_kbps {
         Some(RateControlMode::TargetBitrate {
             bitrate_kbps: kbps,
-            fps_num: fps,
-            fps_den: 1,
+            fps_num: core::num::NonZeroU32::new(fps).ok_or_else(|| "fps must be > 0".to_owned())?,
+            fps_den: core::num::NonZeroU32::MIN,
             mode: rc_mode,
         })
     } else {
