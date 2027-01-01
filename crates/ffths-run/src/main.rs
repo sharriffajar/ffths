@@ -18,9 +18,10 @@ use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, Rematr
 use vp9rs_core::{
     build_show_existing_frame_packet, build_superframe, crf_to_q, encode_inter_frame,
     encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs,
-    encode_inter_frame_lossy_refs_show, encode_intra_keyframe, encode_intra_keyframe_lossy_cfg,
-    mux_webm_vp9, rgba_to_yuva420, BitrateMode, LossyConfig, RateControlMode, RateController,
-    WebmFrame, Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+    encode_inter_frame_lossy_refs_show, encode_inter_frame_lossy_tiled, encode_intra_keyframe,
+    encode_intra_keyframe_lossy_cfg, encode_intra_keyframe_lossy_tiled, mux_webm_vp9,
+    rgba_to_yuva420, BitrateMode, LossyConfig, RateControlMode, RateController, WebmFrame,
+    Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -792,6 +793,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut subpel_me = false;
     let mut split_8x8 = false;
     let mut kf_boost: u8 = 0;
+    let mut tiles_log2: u8 = 0;
     let mut quiet = false;
 
     let mut i = 2;
@@ -908,6 +910,17 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
             "--fast" => {
                 fast_me = true;
                 i += 1;
+            }
+            "--tiles" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --tiles".to_owned())?;
+                tiles_log2 = v
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|&n| n <= 1)
+                    .ok_or_else(|| format!("invalid --tiles '{v}' (expected 0 or 1)"))?;
+                i += 2;
             }
             "--preset" => {
                 preset_set = true;
@@ -1277,8 +1290,16 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             let update_g = altref_lag == 0 && multi_ref && !is_key && li % 12 == 0;
                             let next_g = if g_slot == 1 { 2 } else { 1 };
                             let res = if is_key {
-                                encode_intra_keyframe_lossy_cfg(&cur, cfg)
-                                    .map_err(|e| format!("VP9 lossy keyframe encode failed: {e}"))
+                                if tiles_log2 > 0 {
+                                    encode_intra_keyframe_lossy_tiled(&cur, cfg, tiles_log2)
+                                        .map_err(|e| {
+                                            format!("VP9 lossy tiled keyframe encode failed: {e}")
+                                        })
+                                } else {
+                                    encode_intra_keyframe_lossy_cfg(&cur, cfg).map_err(|e| {
+                                        format!("VP9 lossy keyframe encode failed: {e}")
+                                    })
+                                }
                             } else if altref_lag > 0 {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 let golden = golden_rec.as_ref().map(|b| b.as_frame());
@@ -1314,8 +1335,15 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 .map_err(|e| format!("VP9 lossy multi-ref encode failed: {e}"))
                             } else {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
-                                encode_inter_frame_lossy_cfg(&cur, &prev, cfg)
-                                    .map_err(|e| format!("VP9 lossy inter encode failed: {e}"))
+                                if tiles_log2 > 0 {
+                                    encode_inter_frame_lossy_tiled(&cur, &prev, cfg, tiles_log2)
+                                        .map_err(|e| {
+                                            format!("VP9 lossy tiled inter encode failed: {e}")
+                                        })
+                                } else {
+                                    encode_inter_frame_lossy_cfg(&cur, &prev, cfg)
+                                        .map_err(|e| format!("VP9 lossy inter encode failed: {e}"))
+                                }
                             };
                             match res {
                                 Ok((vp9_data, rec)) => {
