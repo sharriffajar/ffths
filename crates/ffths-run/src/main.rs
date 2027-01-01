@@ -990,8 +990,8 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         subpel_me = true;
                         adaptive_split = true;
                         split_8x8 = false;
-                        tx_select = false;
-                        tx_32x32 = false;
+                        tx_select = true;
+                        tx_32x32 = true;
                         intra_modes = false;
                         kf_boost = 28;
                         uv_dc = -12;
@@ -1004,7 +1004,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         adaptive_split = true;
                         split_8x8 = false;
                         tx_select = true;
-                        tx_32x32 = false;
+                        tx_32x32 = true;
                         intra_modes = false;
                         kf_boost = 0;
                         uv_dc = -15;
