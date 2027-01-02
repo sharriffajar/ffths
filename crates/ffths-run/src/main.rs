@@ -17,15 +17,12 @@ use probers_core::{format_json, probe_file};
 use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, RematrixParams};
 use vp9rs_core::{
     build_show_existing_frame_packet, build_superframe, crf_to_q, encode_inter_frame,
-    encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs,
-    encode_inter_frame_lossy_refs_hybrid, encode_inter_frame_lossy_refs_hybrid_state,
-    encode_inter_frame_lossy_refs_state, encode_inter_frame_lossy_refs_show,
-    encode_inter_frame_lossy_refs_show_state,
-    encode_inter_frame_lossy_tiled, encode_inter_frame_lossy_tiled_chroma,
-    encode_intra_keyframe, encode_intra_keyframe_lossy_cfg, encode_intra_keyframe_lossy_tiled,
+    encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs_hybrid_state,
+    encode_inter_frame_lossy_refs_show_state, encode_inter_frame_lossy_refs_state,
+    encode_inter_frame_lossy_tiled, encode_inter_frame_lossy_tiled_chroma, encode_intra_keyframe,
+    encode_intra_keyframe_lossy_cfg, encode_intra_keyframe_lossy_tiled,
     encode_intra_keyframe_lossy_tiled_chroma, mux_webm_vp9, rgba_to_yuva420, BitrateMode,
-    LossyConfig, PrevFrameMiState, RateControlMode, RateController, WebmFrame,
-    Yuv420Buf as Vp9Yuv420Buf,
+    LossyConfig, RateControlMode, RateController, WebmFrame, Yuv420Buf as Vp9Yuv420Buf,
     Yuv420Frame as Vp9Yuv420Frame,
 };
 
@@ -96,7 +93,7 @@ fn usage() -> String {
      ffths-run remux-mkv <input.mkv> <output.mkv>\n  \
      ffths-run audio-dsp <input.wav> <output.wav> [--downmix stereo|mono] [--lowpass HZ]\n  \
      ffths-run encode-webm <input.yuv> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
-     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--subpel] [--split-8x8] [--kf-boost N] [--adaptive-split|--no-adaptive-split] [--fast] [--no-lf] [-q|--quiet]  (note: --bitrate RC converges per GOP for parallelism)\n  \
+     \x20           [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--preset draft|fast|balanced|quality] [--tiles 0|1] [--tx-select] [--tx-32x32] [--intra-modes] [--multi-ref] [--altref-lag N] [--compound-hybrid] [--subpel] [--split-8x8] [--kf-boost N] [--uv-dc -15..15] [--uv-ac -15..15] [--adaptive-split|--no-adaptive-split] [--fast] [--no-lf] [-q|--quiet]  (note: --bitrate RC converges per GOP for parallelism)\n  \
      ffths-run encode-webm-alpha <input.rgba> <output.webm> --width W --height H [--fps 30] [--qindex 0..255]\n  \
      \x20                 [--crf 0..63 | --bitrate KBPS --rc-mode cbr|vbr] [--gop 60]  (per-GOP RC)\n  \
      ffths-run encode-h264 <input.yuv> <output.h264> --width W --height H [--fps 30] [--qp 28] [--lossless] [--intra] [--gop 60]  (opt-in: --features h264)\n"
@@ -1371,12 +1368,13 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 let golden = golden_rec.as_ref().map(|b| b.as_frame());
                                 let altref = altref_rec.as_ref().map(|b| b.as_frame());
-                                if compound_hybrid && altref.is_some() {
+                                if let (true, Some(alt_frame)) = (compound_hybrid, altref.as_ref())
+                                {
                                     encode_inter_frame_lossy_refs_hybrid_state(
                                         &cur,
                                         &prev,
                                         golden.as_ref(),
-                                        altref.as_ref().unwrap(),
+                                        alt_frame,
                                         [0, 1, 2],
                                         0x01,
                                         true,
@@ -1405,9 +1403,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                         prev_mi_state = Some(st);
                                         (pkt, rec)
                                     })
-                                    .map_err(|e| {
-                                        format!("VP9 lossy altref-P encode failed: {e}")
-                                    })
+                                    .map_err(|e| format!("VP9 lossy altref-P encode failed: {e}"))
                                 }
                             } else if multi_ref {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
