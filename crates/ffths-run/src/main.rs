@@ -18,11 +18,15 @@ use rematrixrs_core::{mix_interleaved_f64, ChannelLayout, RematrixMatrix, Rematr
 use vp9rs_core::{
     build_show_existing_frame_packet, build_superframe, crf_to_q, encode_inter_frame,
     encode_inter_frame_lossy_cfg, encode_inter_frame_lossy_refs,
-    encode_inter_frame_lossy_refs_show, encode_inter_frame_lossy_tiled,
-    encode_inter_frame_lossy_tiled_chroma, encode_intra_keyframe, encode_intra_keyframe_lossy_cfg,
-    encode_intra_keyframe_lossy_tiled, encode_intra_keyframe_lossy_tiled_chroma, mux_webm_vp9,
-    rgba_to_yuva420, BitrateMode, LossyConfig, RateControlMode, RateController, WebmFrame,
-    Yuv420Buf as Vp9Yuv420Buf, Yuv420Frame as Vp9Yuv420Frame,
+    encode_inter_frame_lossy_refs_hybrid, encode_inter_frame_lossy_refs_hybrid_state,
+    encode_inter_frame_lossy_refs_state, encode_inter_frame_lossy_refs_show,
+    encode_inter_frame_lossy_refs_show_state,
+    encode_inter_frame_lossy_tiled, encode_inter_frame_lossy_tiled_chroma,
+    encode_intra_keyframe, encode_intra_keyframe_lossy_cfg, encode_intra_keyframe_lossy_tiled,
+    encode_intra_keyframe_lossy_tiled_chroma, mux_webm_vp9, rgba_to_yuva420, BitrateMode,
+    LossyConfig, PrevFrameMiState, RateControlMode, RateController, WebmFrame,
+    Yuv420Buf as Vp9Yuv420Buf,
+    Yuv420Frame as Vp9Yuv420Frame,
 };
 
 const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -789,6 +793,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
     let mut intra_modes = false;
     let mut multi_ref = false;
     let mut altref_lag: usize = 0;
+    let mut compound_hybrid = false;
     let mut adaptive_split = true;
     let mut fast_me = false;
     let mut no_lf = false;
@@ -906,6 +911,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --altref-lag '{v}' (expected integer >= 0)"))?;
                 i += 2;
+            }
+            "--compound-hybrid" => {
+                compound_hybrid = true;
+                i += 1;
             }
             "--adaptive-split" => {
                 adaptive_split = true;
@@ -1221,6 +1230,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                         let mut golden_rec: Option<Vp9Yuv420Buf> = None;
                         let mut altref_rec: Option<Vp9Yuv420Buf> = None;
                         let mut altref_target: Option<usize> = None;
+                        let mut prev_mi_state: Option<vp9rs_core::PrevFrameMiState> = None;
                         let mut g_slot: u8 = 1;
                         let mut a_slot: u8 = 2;
                         let mut aborted = false;
@@ -1242,6 +1252,10 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 }
                                 altref_target = None;
                                 pkts.push((false, show_pkt));
+                                // Show-existing frames do NOT update the
+                                // decoder's prev_frame (REF_FRAME_MVPAIR):
+                                // prev_frame_mvs keeps pointing at the last
+                                // DECODED frame, so prev_mi_state is unchanged.
                                 continue;
                             }
 
@@ -1300,7 +1314,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 let mut alt_cfg = cfg;
                                 alt_cfg.q_idx = q_for_frame.saturating_sub(4).max(1);
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
-                                match encode_inter_frame_lossy_refs_show(
+                                match encode_inter_frame_lossy_refs_show_state(
                                     &t_frame,
                                     &prev,
                                     None,
@@ -1309,14 +1323,18 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                     0x04,
                                     false,
                                     alt_cfg,
+                                    None,
                                 ) {
-                                    Ok((pkt, rec)) => {
+                                    Ok((pkt, rec, _st)) => {
                                         if let Some(controller) = rc.as_mut() {
                                             controller.update(false, pkt.len());
                                         }
                                         hidden_alt_pkt = Some(pkt);
                                         altref_rec = Some(rec);
                                         altref_target = Some(t_li);
+                                        // The visible frame immediately after a hidden ALTREF has
+                                        // last_show_frame == 0 in the decoder, so use_prev_frame_mvs = 0.
+                                        prev_mi_state = None;
                                     }
                                     Err(e) => {
                                         *slot = Err(format!("hidden ALTREF encode failed: {e}"));
@@ -1329,6 +1347,9 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                             let update_g = altref_lag == 0 && multi_ref && !is_key && li % 12 == 0;
                             let next_g = if g_slot == 1 { 2 } else { 1 };
                             let res = if is_key {
+                                // The decoder's `use_prev_frame_mvs` is off when the
+                                // previous shown frame is a keyframe.
+                                prev_mi_state = None;
                                 if uv_dc != 0 || uv_ac != 0 {
                                     encode_intra_keyframe_lossy_tiled_chroma(
                                         &cur, cfg, tiles_log2, uv_dc, uv_ac,
@@ -1350,16 +1371,44 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 let golden = golden_rec.as_ref().map(|b| b.as_frame());
                                 let altref = altref_rec.as_ref().map(|b| b.as_frame());
-                                encode_inter_frame_lossy_refs(
-                                    &cur,
-                                    &prev,
-                                    golden.as_ref(),
-                                    altref.as_ref(),
-                                    [0, 1, 2],
-                                    0x01,
-                                    cfg,
-                                )
-                                .map_err(|e| format!("VP9 lossy altref-P encode failed: {e}"))
+                                if compound_hybrid && altref.is_some() {
+                                    encode_inter_frame_lossy_refs_hybrid_state(
+                                        &cur,
+                                        &prev,
+                                        golden.as_ref(),
+                                        altref.as_ref().unwrap(),
+                                        [0, 1, 2],
+                                        0x01,
+                                        true,
+                                        cfg,
+                                        prev_mi_state.as_ref(),
+                                    )
+                                    .map(|(pkt, rec, st)| {
+                                        prev_mi_state = Some(st);
+                                        (pkt, rec)
+                                    })
+                                    .map_err(|e| {
+                                        format!("VP9 lossy hybrid compound encode failed: {e}")
+                                    })
+                                } else {
+                                    encode_inter_frame_lossy_refs_state(
+                                        &cur,
+                                        &prev,
+                                        golden.as_ref(),
+                                        altref.as_ref(),
+                                        [0, 1, 2],
+                                        0x01,
+                                        cfg,
+                                        prev_mi_state.as_ref(),
+                                    )
+                                    .map(|(pkt, rec, st)| {
+                                        prev_mi_state = Some(st);
+                                        (pkt, rec)
+                                    })
+                                    .map_err(|e| {
+                                        format!("VP9 lossy altref-P encode failed: {e}")
+                                    })
+                                }
                             } else if multi_ref {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
                                 let golden = golden_rec.as_ref().map(|b| b.as_frame());
@@ -1369,7 +1418,7 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                 // ALTREF always holds the previous GOLDEN anchor. Before li == 12,
                                 // slot 2 still holds the keyframe and altref_rec is intentionally None.
                                 let refresh = 0x01u8 | if update_g { 1u8 << next_g } else { 0 };
-                                encode_inter_frame_lossy_refs(
+                                encode_inter_frame_lossy_refs_state(
                                     &cur,
                                     &prev,
                                     golden.as_ref(),
@@ -1377,7 +1426,12 @@ fn cmd_encode_webm(args: &[String]) -> Result<(), String> {
                                     [0, g_slot, a_slot],
                                     refresh,
                                     cfg,
+                                    prev_mi_state.as_ref(),
                                 )
+                                .map(|(pkt, rec, st)| {
+                                    prev_mi_state = Some(st);
+                                    (pkt, rec)
+                                })
                                 .map_err(|e| format!("VP9 lossy multi-ref encode failed: {e}"))
                             } else {
                                 let prev = prev_rec.as_ref().unwrap().as_frame();
